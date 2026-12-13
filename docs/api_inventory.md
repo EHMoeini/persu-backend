@@ -215,17 +215,26 @@ mapped in `apps/common/exceptions.py`. See `docs/api_issues.md`.
 
 ### 3. Pagination, filtering, and ordering
 
-There is **no pagination, filtering, or ordering** in the current API:
+Collection endpoints use DRF page-number pagination through
+`apps.common.pagination.DefaultPagination`:
 
-- No DRF pagination class is configured.
-- No filter backends, search fields, or ordering fields are configured.
-- There are no list endpoints; every success body is a single JSON object.
-- Query parameters such as `?page=`, `?limit=`, `?search=`, or `?ordering=` are
-  ignored, not validated.
-- Responses contain no `Link` header, `count`, `next`, `previous`, or `results`.
+- `GET /api/facilities` is the current paginated list endpoint.
+- The envelope is `{"count": N, "next": URL|null, "previous": URL|null,
+  "results": [...]}`.
+- `page` selects the 1-based page; the default is `1`. An out-of-range page
+  returns `404 not_found`.
+- `page_size` selects the page size; the default is `20` (`API_PAGE_SIZE`) and
+  values are capped at `100` (`API_MAX_PAGE_SIZE`).
+- `next` and `previous` preserve the active filters and page size.
+- Facility results are ordered by relevance when `q` is present, otherwise by
+  name with a primary-key tie-breaker for stable pages.
+- Filters (`q`, `city`, `type`) are manual query parameters; no filter or
+  ordering backends are configured. `?ordering=`, `?limit=`, and `?offset=` are
+  ignored.
 
-A frontend should not assume any query-parameter behavior. New list endpoints
-will need an explicit convention.
+New collection endpoints inherit page-number pagination from the global DRF
+settings; custom `APIView` implementations must invoke the shared pagination
+class explicitly.
 
 ### 4. CORS behavior
 

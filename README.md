@@ -331,7 +331,7 @@ the JSON API.
 | POST | `/auth/otp/verify` | Validates the mock OTP code and returns a real access token, refresh token, and user. Creates the user if the phone is unknown. | None; requires `code` in the body; throttled at 10/min per normalized phone. |
 | GET | `/api/me` | Returns the authenticated user's profile. | Bearer access token; active user required; CORS enabled. |
 | PATCH | `/api/me` | Updates `nickName` and/or `avatar`; returns the updated user. | Bearer access token; active user required; CORS enabled. |
-| GET | `/api/facilities` | Searches facility listings by partial Persian/English text; `q` is optional. | None; CORS enabled. |
+| GET | `/api/facilities` | Searches facility listings by partial Persian/English text; `q` is optional. Results are paginated. | None; CORS enabled. |
 
 ### Request fields
 
@@ -392,14 +392,38 @@ login and registration; only code validation is mocked. Unknown paths return
 `GET /api/facilities` is public and accepts an optional `q` query parameter.
 Search is partial, case-insensitive, and covers name, description, category,
 type, and location. Persian/Arabic character variants, ZWNJ, extra spaces, and
-small spelling mistakes are normalized. A missing or blank `q` returns every
-listing. No matches return `{"facilities": []}`.
+small spelling mistakes are normalized. A missing or blank `q` matches every
+listing. Results are ordered by relevance (or by name when `q` is blank) and
+returned one page at a time. No matches return an empty `results` list.
+
+### Pagination
+
+All collection endpoints use page-number pagination with this envelope:
+
+```json
+{
+  "count": 120,
+  "next": "http://localhost:8000/api/facilities?page=2",
+  "previous": null,
+  "results": []
+}
+```
+
+| Query parameter | Default | Rules |
+| --- | --- | --- |
+| `page` | `1` | 1-based page number. A page beyond the last one returns `404 not_found`. |
+| `page_size` | `20` | Number of results per page. Values above the maximum are capped at `100`. |
+
+The default page size is controlled by `API_PAGE_SIZE` and the maximum by
+`API_MAX_PAGE_SIZE`. `next` and `previous` are absolute URLs that preserve the
+current filters and page size.
 
 Example requests:
 
 ```http
 GET /api/facilities?q=swimming
-GET /api/facilities?q=foot
+GET /api/facilities?q=foot&page=2
+GET /api/facilities?city=تهران&page_size=10
 GET /api/facilities?q=artificial%20turf
 GET /api/facilities?q=%D8%B4%D9%86%D8%A7
 GET /api/facilities?q=helicopter
@@ -409,7 +433,10 @@ Example response:
 
 ```json
 {
-  "facilities": [
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
     {
       "id": "0d92ff6c-71c4-5b18-be83-d42db126cfe8",
       "name": "استخر المپیک تهران",
