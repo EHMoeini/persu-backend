@@ -237,10 +237,24 @@ PASSWORD_HASHERS = [
 # ---------------------------------------------------------------------------
 # Django REST Framework
 # ---------------------------------------------------------------------------
+# Collection endpoints return a page-number paginated envelope. Clients may
+# request a different page size with ``?page_size=`` up to the maximum below.
+API_PAGE_SIZE = env_int("API_PAGE_SIZE", 20)
+API_MAX_PAGE_SIZE = env_int("API_MAX_PAGE_SIZE", 100)
+
+if API_PAGE_SIZE <= 0:
+    raise ImproperlyConfigured("API_PAGE_SIZE must be positive.")
+if API_MAX_PAGE_SIZE < API_PAGE_SIZE:
+    raise ImproperlyConfigured(
+        "API_MAX_PAGE_SIZE must be greater than or equal to API_PAGE_SIZE."
+    )
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apps.accounts.authentication.BearerAuthentication",
     ],
+    "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.DefaultPagination",
+    "PAGE_SIZE": API_PAGE_SIZE,
     "DEFAULT_PERMISSION_CLASSES": [
         "apps.accounts.permissions.IsAuthenticatedUser",
     ],
