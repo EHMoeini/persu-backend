@@ -216,6 +216,33 @@ def test_callback_after_cancellation_is_rejected(auth_client):
     )
 
 
+def test_duplicate_success_callback_after_cancel_is_idempotent(auth_client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+    payment = created["payment"]
+    callback = callback_payload(payment["authority"], payment["amount"])
+
+    confirmed = auth_client.post("/api/payments/callback", callback, format="json")
+    assert confirmed.status_code == 200
+
+    cancelled = auth_client.post(
+        f"/api/reservations/{created['reservation']['id']}/cancel"
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == ReservationStatus.CANCELLED
+    stored_payment = Payment.objects.get(pk=payment["id"])
+    assert stored_payment.status == PaymentStatus.PAID
+
+    duplicate = auth_client.post("/api/payments/callback", callback, format="json")
+
+    assert duplicate.status_code == 200
+    assert duplicate.json()["payment"]["status"] == PaymentStatus.PAID
+    assert duplicate.json()["reservation"]["status"] == ReservationStatus.CANCELLED
+    assert Payment.objects.filter(
+        reservation_id=created["reservation"]["id"]
+    ).count() == 1
+
+
 def test_callback_for_unknown_authority_returns_not_found(auth_client):
     response = auth_client.post(
         "/api/payments/callback",

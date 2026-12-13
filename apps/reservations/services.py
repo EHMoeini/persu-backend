@@ -363,7 +363,10 @@ def handle_payment_callback(
             Payment.objects.filter(pk=payment.pk).update(
                 status=PaymentStatus.FAILED,
                 reference=reference[:128],
-                gateway_payload={"callback_status": status},
+                gateway_payload={
+                    **dict(payment.gateway_payload or {}),
+                    "callback_status": status,
+                },
                 updated_at=now,
             )
             if reservation.status == ReservationStatus.PENDING_PAYMENT:
@@ -378,10 +381,9 @@ def handle_payment_callback(
             return payment
 
         # Successful callback.
-        if (
-            payment.status == PaymentStatus.PAID
-            and reservation.status == ReservationStatus.CONFIRMED
-        ):
+        if payment.status == PaymentStatus.PAID:
+            # Already verified. Return the stored state even if the reservation
+            # was later cancelled, so gateway retries remain idempotent.
             return payment
         if payment.status != PaymentStatus.INITIATED:
             raise PaymentNotPayable()
@@ -398,6 +400,10 @@ def handle_payment_callback(
             )
             Payment.objects.filter(pk=payment.pk).update(
                 status=PaymentStatus.EXPIRED,
+                gateway_payload={
+                    **dict(payment.gateway_payload or {}),
+                    "callback_status": "expired",
+                },
                 updated_at=now,
             )
             _deactivate_slots(reservation)
@@ -407,7 +413,10 @@ def handle_payment_callback(
                 status=PaymentStatus.PAID,
                 paid_at=now,
                 reference=reference[:128],
-                gateway_payload={"callback_status": status},
+                gateway_payload={
+                    **dict(payment.gateway_payload or {}),
+                    "callback_status": status,
+                },
                 updated_at=now,
             )
             Reservation.objects.filter(pk=reservation.pk).update(
