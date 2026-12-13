@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
@@ -361,6 +362,13 @@ SPECTACULAR_SETTINGS = {
 # Booking times are interpreted in this timezone at the API boundary and stored
 # as UTC. The Jalali calendar is used only for request/response representation.
 RESERVATION_TIMEZONE = os.getenv("RESERVATION_TIMEZONE", "Asia/Tehran").strip()
+try:
+    ZoneInfo(RESERVATION_TIMEZONE)
+except (ZoneInfoNotFoundError, ValueError) as exc:
+    raise ImproperlyConfigured(
+        "RESERVATION_TIMEZONE must be a valid IANA timezone, "
+        "for example Asia/Tehran."
+    ) from exc
 RESERVATION_PAYMENT_TTL_MINUTES = env_int(
     "RESERVATION_PAYMENT_TTL_MINUTES", 15
 )
