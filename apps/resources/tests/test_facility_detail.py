@@ -39,7 +39,7 @@ class FacilityDetailAndFilterTests(APITestCase):
     def test_filter_by_city_and_type(self):
         res = self.client.get("/api/facilities", {"city": "تهران", "type": "فوتسال"})
         self.assertEqual(res.status_code, 200)
-        facilities = res.json()["facilities"]
+        facilities = res.json()["results"]
         self.assertEqual(len(facilities), 1)
         self.assertEqual(facilities[0]["name"], "سالن فوتسال ولنجک")
 

@@ -187,10 +187,10 @@ class SeedFacilitiesCommandTests(APITestCase):
     def test_every_seeded_listing_exposes_the_required_api_fields(self):
         self.seed()
 
-        response = self.client.get("/api/facilities")
+        response = self.client.get("/api/facilities", {"page_size": 100})
 
         self.assertEqual(response.status_code, 200)
-        facilities = response.json()["facilities"]
+        facilities = response.json()["results"]
         self.assertEqual(len(facilities), len(MOCK_FACILITIES))
         for facility in facilities:
             self.assertTrue(facility["name"])
@@ -270,7 +270,7 @@ class SeedFacilitiesCommandTests(APITestCase):
             with self.subTest(query=query):
                 response = self.client.get("/api/facilities", {"q": query})
                 names = [
-                    item["name"] for item in response.json()["facilities"]
+                    item["name"] for item in response.json()["results"]
                 ]
                 self.assertIn(expected_name, names)
 
@@ -280,7 +280,7 @@ class SeedFacilitiesCommandTests(APITestCase):
         response = self.client.get("/api/facilities", {"q": "swimming"})
 
         self.assertEqual(response.status_code, 200)
-        facilities = response.json()["facilities"]
+        facilities = response.json()["results"]
         self.assertEqual(
             {item["name"] for item in facilities},
             {

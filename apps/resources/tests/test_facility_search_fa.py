@@ -46,7 +46,7 @@ class PersianFacilitySearchTests(APITestCase):
         return self.client.get("/api/facilities", params)
 
     def names(self, response) -> list[str]:
-        return [item["name"] for item in response.json()["facilities"]]
+        return [item["name"] for item in response.json()["results"]]
 
     def test_full_persian_football_query_returns_related_listings(self):
         response = self.search("زمین فوتبال")
@@ -197,4 +197,4 @@ class PersianFacilitySearchTests(APITestCase):
             response = self.search(query)
 
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(len(response.json()["facilities"]), 7)
+            self.assertEqual(len(response.json()["results"]), 7)

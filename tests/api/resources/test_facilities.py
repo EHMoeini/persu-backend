@@ -38,7 +38,7 @@ def test_search_returns_listing_details(api_client):
     response = api_client.get("/api/facilities", {"q": "meditation"})
 
     assert response.status_code == 200
-    facilities = response.json()["facilities"]
+    facilities = response.json()["results"]
     assert len(facilities) == 1
     facility = facilities[0]
     assert set(facility) == LISTING_FIELDS
@@ -52,7 +52,8 @@ def test_search_without_matches_returns_an_empty_list(api_client):
     response = api_client.get("/api/facilities", {"q": "helicopter"})
 
     assert response.status_code == 200
-    assert response.json() == {"facilities": []}
+    assert response.json()["results"] == []
+    assert response.json()["count"] == 0
 
 
 def test_blank_search_returns_every_listing(api_client):
@@ -62,4 +63,4 @@ def test_blank_search_returns_every_listing(api_client):
     response = api_client.get("/api/facilities", {"q": "   "})
 
     assert response.status_code == 200
-    assert len(response.json()["facilities"]) == 2
+    assert len(response.json()["results"]) == 2

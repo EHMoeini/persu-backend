@@ -31,7 +31,7 @@ class FacilitySearchTests(APITestCase):
         return self.client.get("/api/facilities", params)
 
     def names(self, response) -> list[str]:
-        return [item["name"] for item in response.json()["facilities"]]
+        return [item["name"] for item in response.json()["results"]]
 
     def test_search_returns_all_for_missing_query(self):
         response = self.search()
@@ -52,7 +52,7 @@ class FacilitySearchTests(APITestCase):
             response = self.search(query)
 
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(len(response.json()["facilities"]), 4)
+            self.assertEqual(len(response.json()["results"]), 4)
 
     def test_partial_name_search_is_case_insensitive(self):
         response = self.search("socc")
@@ -87,12 +87,15 @@ class FacilitySearchTests(APITestCase):
         response = self.search("ice rink")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"facilities": []})
+        self.assertEqual(
+            response.json(),
+            {"count": 0, "next": None, "previous": None, "results": []},
+        )
 
     def test_response_contains_public_listing_fields(self):
         response = self.search("soccer")
 
-        facility = response.json()["facilities"][0]
+        facility = response.json()["results"][0]
         self.assertEqual(
             set(facility),
             {
@@ -134,7 +137,7 @@ class FacilitySearchTests(APITestCase):
         response = self.search("meditation")
 
         self.assertEqual(response.status_code, 200)
-        facility = response.json()["facilities"][0]
+        facility = response.json()["results"][0]
         self.assertEqual(facility["name"], "Sunset Yoga Studio")
         self.assertEqual(
             facility["description"],
