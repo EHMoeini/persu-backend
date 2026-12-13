@@ -3,11 +3,14 @@
 ## Project Overview
 
 Persu Backend is a Django REST Framework API for phone-based authentication,
-authenticated user profiles, and public sports-facility search. Users are
-identified by a normalized E.164 phone number and can register, log in, refresh
-sessions, read their profile, and update their nickname and avatar. Anyone can
-search facility listings by Persian or English name, category, type, location,
-or description.
+authenticated user profiles, public sports-facility search, and paid sports-field
+reservations. Users are identified by a normalized E.164 phone number and can
+register, log in, refresh sessions, read their profile, and update their nickname
+and avatar. Anyone can search facility listings by Persian or English name,
+category, type, location, or description, and authenticated users can book a
+facility in consecutive one-hour sessions paid through a server-verified payment
+flow. Booking dates are accepted and returned in the Jalali calendar while all
+timestamps are stored as timezone-aware UTC values.
 
 Technologies used:
 
@@ -28,6 +31,7 @@ Project layout:
 config/                 Django project settings and root URL configuration
 apps/accounts/          User model, phone normalization, tokens, auth API
 apps/resources/         Facility search API, profile API, mock data seeder
+apps/reservations/      Jalali dates, availability, reservations, mock payments
 apps/common/            Health endpoint and shared error handling
 Dockerfile              Production image using Gunicorn and WhiteNoise
 docker-compose.yml      PostgreSQL, Redis, and web services for test deployment
@@ -283,6 +287,12 @@ for any shared deployment.
 | `WEB_CONCURRENCY` | Empty | Optional Gunicorn worker override; takes precedence over `GUNICORN_WORKERS`. Render sets this automatically. |
 | `GUNICORN_WORKERS` | `3` | Fallback Gunicorn worker count when `WEB_CONCURRENCY` is unset. |
 | `GUNICORN_TIMEOUT` | `60` | Gunicorn request timeout in seconds. |
+| `RESERVATION_TIMEZONE` | `Asia/Tehran` | Timezone used to interpret and render reservation `date`/`startTime` values. Internal timestamps remain UTC. |
+| `RESERVATION_PAYMENT_TTL_MINUTES` | `15` | How long an unpaid reservation blocks its slots. |
+| `RESERVATION_MAX_SESSIONS` | `12` | Safety cap on consecutive one-hour sessions per booking. |
+| `RESERVATION_MAX_PLAYERS` | `100` | Safety cap on the `players` field; the existing data model has no per-facility player limit. |
+| `RESERVATION_PAYMENT_REDIRECT_URL` | `http://localhost:3000/payment` | Frontend payment page; the mock gateway appends `?authority=...`. |
+| `RESERVATION_PAYMENT_SECRET` | Falls back to `DJANGO_SECRET_KEY` | HMAC secret for signed mock callbacks. Set a separate value for shared deployments; replace with a real gateway adapter before production. |
 
 ## API Documentation
 
@@ -331,6 +341,17 @@ the JSON API.
 | POST | `/auth/otp/verify` | Validates the mock OTP code and returns a real access token, refresh token, and user. Creates the user if the phone is unknown. | None; requires `code` in the body; throttled at 10/min per normalized phone. |
 | GET | `/api/me` | Returns the authenticated user's profile. | Bearer access token; active user required; CORS enabled. |
 | PATCH | `/api/me` | Updates `nickName` and/or `avatar`; returns the updated user. | Bearer access token; active user required; CORS enabled. |
+| GET | `/api/facilities` | Searches facility listings; results are paginated. | None; CORS enabled. |
+| GET | `/api/facilities/{facility_id}` | Returns full facility details. | None; CORS enabled. |
+| GET | `/api/facilities/{facility_id}/availability` | Returns N-hour bookable slots and a price breakdown for a Jalali date. | None; CORS enabled. |
+| GET | `/api/reservations` | Lists the authenticated user's reservations (staff see all); paginated. | Bearer access token; active user required. |
+| POST | `/api/reservations` | Creates a pending reservation and initiates payment. | Bearer access token; active user required. |
+| GET | `/api/reservations/{reservation_id}` | Returns reservation details. | Bearer; owner or staff. |
+| POST | `/api/reservations/{reservation_id}/cancel` | Cancels a pending/confirmed reservation before it starts. | Bearer; owner or staff. |
+| POST | `/api/payments/callback` | Signed payment-gateway callback; verifies and confirms. | None; valid HMAC signature required. |
+| POST | `/api/payments/initiate` | Idempotently resumes the existing payment session for a reservation. | Bearer; owner or staff. |
+| GET | `/api/payments/{payment_id}` | Returns payment status. | Bearer; owner or staff. |
+| POST | `/api/payments/{payment_id}/verify` | Reports verified payment/reservation state; never confirms on its own. | Bearer; owner or staff. |
 | GET | `/api/facilities` | Searches facility listings by partial Persian/English text; `q` is optional. Results are paginated. | None; CORS enabled. |
 
 ### Request fields
@@ -396,6 +417,235 @@ small spelling mistakes are normalized. A missing or blank `q` matches every
 listing. Results are ordered by relevance (or by name when `q` is blank) and
 returned one page at a time. No matches return an empty `results` list.
 
+### Reservations and payments
+
+#### Model and lifecycle
+
+A reservation books the **entire facility** for one or more consecutive
+one-hour sessions. The minimum is one session (one hour). The current safety cap
+is 12 sessions and 100 players, configurable with `RESERVATION_MAX_SESSIONS` and
+`RESERVATION_MAX_PLAYERS`; the existing facility data has no per-field player
+limit. The backend calculates duration and price and never accepts a
+client-supplied price.
+
+Reservation status is separate from payment status:
+
+| Reservation status | Meaning |
+| --- | --- |
+| `pending_payment` | Created with an active payment session; hourly slots block other bookings until `expires_at`. |
+| `confirmed` | Payment was verified server-side; slots remain active. |
+| `cancelled` | Cancelled by the owner/staff before start, or cancelled after a failed payment; slots are released. |
+| `expired` | The unpaid hold deadline passed; slots are released. |
+| `completed` | A confirmed reservation whose end time has passed. |
+
+| Payment status | Meaning |
+| --- | --- |
+| `initiated` | Payment session exists; reservation is not confirmed. |
+| `paid` | Signed callback verified and reservation confirmed. |
+| `failed` | Gateway reported failure; reservation is cancelled. |
+| `cancelled` | Reservation was cancelled while payment was pending. |
+| `expired` | Payment hold deadline passed. |
+
+Only a verified payment callback can move a reservation to `confirmed`.
+Cancellation of an already-paid reservation does **not** process a refund; the
+mock gateway has no refund API. This is an explicit limitation for the future
+payment-provider integration.
+
+#### Availability rules
+
+- `Facility.opening_hours` is parsed best-effort from the first
+  `HH:MM - HH:MM` range. Overnight ranges such as `20:00 - 02:00` are supported,
+  and `00:00` as a closing time means midnight. Blank or unparseable values fall
+  back to 24/7.
+- `Facility.availability = false` makes the facility non-bookable.
+- Candidate starts are aligned to the opening minute (for example `07:30`,
+  `08:30`, ...). A slot is valid only if the whole N-hour block fits before
+  closing and starts in the future.
+- Pending-payment holds and confirmed reservations both block slots. Expired
+  holds are released lazily before availability/booking/list/detail/verify and
+  by the `close_reservations` command.
+- Availability is computed in `RESERVATION_TIMEZONE` (`Asia/Tehran` by default)
+  and returned both as local `start`/`end` (`HH:MM`) and UTC
+  `startAt`/`endAt`.
+
+`GET /api/facilities/{facility_id}/availability?date=1404-09-22&sessions=2`
+returns candidate blocks and marks each as available or taken:
+
+```json
+{
+  "facility": {
+    "id": "0d92ff6c-71c4-5b18-be83-d42db126cfe8",
+    "name": "زمین فوتبال نمونه",
+    "type": "فوتبال",
+    "city": "تهران",
+    "openingHours": "08:00 - 23:00",
+    "price": 150000.0,
+    "availability": true
+  },
+  "date": "1404-09-22",
+  "gregorianDate": "2025-12-13",
+  "timezone": "Asia/Tehran",
+  "sessions": 2,
+  "durationMinutes": 120,
+  "pricePerSession": 150000.0,
+  "totalPrice": 300000.0,
+  "slots": [
+    {
+      "start": "10:00",
+      "end": "12:00",
+      "startAt": "2025-12-13T06:30:00Z",
+      "endAt": "2025-12-13T08:30:00Z",
+      "available": true
+    }
+  ]
+}
+```
+
+#### Creating and managing reservations
+
+`POST /api/reservations` requires a Bearer access token:
+
+```json
+{
+  "facility": "0d92ff6c-71c4-5b18-be83-d42db126cfe8",
+  "date": "1404-09-22",
+  "startTime": "10:00",
+  "sessions": 2,
+  "players": 6
+}
+```
+
+`date` is Jalali and `startTime` is local. The response is `201` with the pending
+reservation, the initiated payment, and a frontend payment URL:
+
+```json
+{
+  "reservation": {
+    "id": "8d9a5b2e-6e8b-4f7a-9c3e-2b1a8f0d4c11",
+    "status": "pending_payment",
+    "statusDisplay": "Pending payment",
+    "facility": {"id": "...", "name": "...", "type": "...", "city": "...", "picture": "", "price": 150000.0},
+    "date": "1404-09-22",
+    "gregorianDate": "2025-12-13",
+    "startTime": "10:00",
+    "endTime": "12:00",
+    "startAt": "2025-12-13T06:30:00Z",
+    "endAt": "2025-12-13T08:30:00Z",
+    "sessions": 2,
+    "players": 6,
+    "pricePerSession": 150000.0,
+    "totalPrice": 300000.0,
+    "paymentStatus": "initiated",
+    "paymentId": "...",
+    "canCancel": true,
+    "createdAt": "...",
+    "confirmedAt": null,
+    "cancelledAt": null,
+    "cancellationReason": ""
+  },
+  "payment": {
+    "id": "...",
+    "gateway": "mock",
+    "authority": "mock-...",
+    "amount": 300000.0,
+    "status": "initiated",
+    "reference": "",
+    "createdAt": "...",
+    "paidAt": null
+  },
+  "paymentUrl": "http://localhost:3000/payment?authority=mock-..."
+}
+```
+
+Price is `Facility.price` per one-hour session multiplied by `sessions`, and the
+facility price is snapshotted on the reservation. A client-submitted `price`,
+`totalPrice`, or unknown field is ignored. The exact availability, opening-hours,
+future-time, and overlap checks are repeated on the server during creation.
+
+- `GET /api/reservations` returns the standard paginated envelope. Non-staff
+  users see only their own reservations; staff see all. Optional filters:
+  `status`, `facility`, `date` (Jalali).
+- `GET /api/reservations/{id}` is owner-or-staff.
+- `POST /api/reservations/{id}/cancel` is owner-or-staff and only works before
+  the start time. It releases all hourly slots and marks an initiated payment
+  `cancelled`.
+
+#### Payment workflow and security
+
+The repository has no real payment provider, so `apps/reservations/gateways.py`
+implements a **development/test mock gateway** behind the same boundary a real
+adapter would use. Reservation creation initiates one payment and stores a unique
+`authority`. The frontend redirects the user to `paymentUrl`.
+
+The gateway callback is public but must carry a valid HMAC-SHA256 signature:
+
+```http
+POST /api/payments/callback
+Content-Type: application/json
+
+{
+  "authority": "mock-...",
+  "status": "success",
+  "amount": "300000.00",
+  "signature": "<hex hmac>",
+  "reference": "provider-transaction-id"
+}
+```
+
+The signature is computed over
+`f"{authority}:{amount}:{status}"` with the amount quantized to two decimals,
+using `RESERVATION_PAYMENT_SECRET`. The server verifies the signature and amount,
+checks that the payment is still initiated and the hold has not expired, then
+marks the payment `paid` and the reservation `confirmed` in one transaction.
+
+- A redirect or frontend success message is never trusted.
+- Invalid signatures, unknown authorities, amount mismatches, expired holds, and
+  callbacks for cancelled reservations are rejected.
+- Duplicate successful callbacks are idempotent and do not re-confirm or create
+  a second payment.
+- Failed callbacks cancel the reservation and release its slots.
+- `POST /api/payments/initiate` with `{"reservationId": "..."}` returns the
+  existing session for a pending reservation. It does not create a second
+  payment.
+- `POST /api/payments/{id}/verify` reports server-side state and expires a stale
+  hold, but confirmation still happens only through the signed callback.
+- Unpaid reservations remain `pending_payment` and are never treated as
+  confirmed bookings.
+
+**Production note:** the mock gateway's signing helper and secret are for local
+development and tests only. Integrate a real provider adapter that verifies the
+provider's transaction server-side, and replace the mock authority/reference
+scheme. Do not expose the signing secret to the frontend.
+
+#### Scheduled cleanup
+
+Run this command on a schedule (for example every minute) in production:
+
+```bash
+python manage.py close_reservations
+```
+
+It expires unpaid holds past `expires_at` and marks confirmed reservations whose
+end time has passed as `completed`. The same expiration is applied lazily before
+availability, booking, list, detail, and verify requests, so abandoned payments
+cannot block slots indefinitely even if the scheduler is down.
+
+#### Permissions and error codes
+
+- Facility search, facility detail, and availability are public.
+- Reservation list/create/detail/cancel require an active Bearer user.
+- Reservation detail/cancel and payment initiate/detail/verify are owner-or-staff.
+- Staff can list and inspect all reservations.
+- Reservation-specific errors: `invalid_booking`, `facility_unavailable`,
+  `slot_unavailable`, `reservation_not_cancellable`,
+  `invalid_payment_callback`, `payment_amount_mismatch`, `payment_expired`, and
+  `payment_not_payable`.
+- The standard error envelope is used, for example:
+
+```json
+{"error": {"code": "slot_unavailable", "message": "The requested time slot is no longer available."}}
+```
+
 ### Pagination
 
 All collection endpoints use page-number pagination with this envelope:
@@ -457,14 +707,15 @@ Example response:
 
 | Status | Meaning |
 | --- | --- |
-| 200 | Successful read, login, refresh, check, update, or OTP stub response. |
-| 201 | Successful registration. |
+| 200 | Successful read, login, refresh, check, update, OTP stub, availability, cancellation, or payment-verify response. |
+| 201 | Successful registration or reservation creation. |
 | 204 | Successful logout. |
-| 400 | Invalid request data (`validation_error`) or malformed JSON (`invalid_json`). |
+| 400 | Invalid request data (`validation_error`), malformed JSON (`invalid_json`), invalid booking (`invalid_booking`), or invalid payment callback (`invalid_payment_callback` / `payment_amount_mismatch`). |
 | 401 | Missing or invalid access token, invalid login credentials, invalid/expired refresh token, or invalid OTP code. |
-| 404 | Unknown route (`not_found`). |
+| 403 | Authenticated but not the reservation/payment owner and not staff (`forbidden`). |
+| 404 | Unknown route, reservation, payment, or facility (`not_found`). |
 | 405 | HTTP method not allowed for the route. |
-| 409 | Phone number already registered (`phone_already_registered`). |
+| 409 | Phone number already registered (`phone_already_registered`), unavailable facility/slot (`facility_unavailable` / `slot_unavailable`), non-cancellable reservation (`reservation_not_cancellable`), or expired/non-payable payment (`payment_expired` / `payment_not_payable`). |
 | 415 | Unsupported request media type. |
 | 429 | Rate limit exceeded (`rate_limited`). |
 | 500 | Unhandled server error (`internal_error`). |
@@ -499,7 +750,12 @@ Authorization: Bearer <access token>
   remain valid until they expire, even after logout.
 - `/auth/session`, `GET /api/me`, and `PATCH /api/me` require a valid Bearer
   access token for an active user.
-- Public endpoints explicitly allow anonymous access.
+- Public endpoints explicitly allow anonymous access: health, registration,
+  login, token refresh/logout, OTP stubs, facility search/detail, availability,
+  and the signed payment callback.
+- Reservation endpoints require a Bearer token. Owners can access and cancel
+  their own reservations; staff can list and manage all reservations. Payment
+  initiate/detail/verify follow the same owner-or-staff rule.
 - CORS is enabled for both `/api/*` and `/auth/*`. The default allowed origins
   are `http://localhost:3000` and `http://127.0.0.1:3000`; change them with
   `CORS_ALLOWED_ORIGINS`. Preflight allows `Authorization`, `Content-Type`, and

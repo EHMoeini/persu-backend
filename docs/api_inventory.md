@@ -16,11 +16,12 @@ Scanned files:
 - Existing tests under `apps/*/tests/`
 - `README.md`, `LOCAL_USAGE.md`, `.env.example`
 
-The project has **11 method-specific API endpoints on 10 paths**. There are no
-list endpoints and no API version prefix. An OpenAPI 3 schema is available at
-`/api/schema/`, with Swagger UI at `/api/docs/` and ReDoc at `/api/redoc/`.
-`/admin/` is a Django admin HTML UI and is not part of the JSON API; it is
-excluded from the endpoint table below.
+The project has **22 method-specific API endpoints on 20 paths** after the
+facility search, pagination, reservation, and payment work. There are no list
+endpoints that bypass the shared pagination envelope and no API version prefix.
+An OpenAPI 3 schema is available at `/api/schema/`, with Swagger UI at
+`/api/docs/` and ReDoc at `/api/redoc/`. `/admin/` is a Django admin HTML UI and
+is not part of the JSON API; it is excluded from the endpoint table below.
 
 All API paths are **exact and have no trailing slash**. For example, `/api/me`
 is valid; `/api/me/` is a 404. See “Trailing slashes and URL matching” below.
@@ -40,6 +41,17 @@ is valid; `/api/me/` is a 404. See “Trailing slashes and URL matching” below
 | POST | `/auth/otp/verify` | `apps.accounts.views.OtpVerifyView` | No | `AllowAny`; `AuthScopedRateThrottle`, scope `auth_otp_verify` (10/min per normalized phone) | `countryCode` and `phone` required as above; `code` required string, max 16, must match `AUTH_OTP_MOCK_CODE` (default `123456`) | `200` `{"accessToken": string, "refreshToken": string, "user": User}`; `401` `invalid_otp` for a wrong code; errors per envelope | None | Code validation is mocked; tokens are real. Creates the user if the phone is unknown, then revokes existing refresh tokens and inserts one new `refresh_tokens` row |
 | GET | `/api/me` | `apps.resources.views.MeView` | Yes — `Authorization: Bearer <access JWT>` | `IsAuthenticatedUser`; no throttling; CORS enabled for this path | None | `200` `{"user": User}`; `401` `unauthorized`; `406` if the client cannot accept JSON | None | Read-only |
 | PATCH | `/api/me` | `apps.resources.views.MeView` | Yes — `Authorization: Bearer <access JWT>` | `IsAuthenticatedUser`; no throttling; CORS enabled for this path | `nickName` optional string, max 64, blank allowed, trimmed; `avatar` optional URL string, max 500, blank allowed; unknown fields ignored; `{}` is a valid no-op | `200` `{"user": User}`; `400` `validation_error`; `401`; `405`; `415` | None | Updates `users.nick_name`, `users.avatar`, and `updated_at`; empty string clears an optional field; no email/task |
+| GET | `/api/facilities` | `apps.resources.views.FacilityListView` | No | `AllowAny`; no authentication classes; CORS enabled | `q`, `city`, `type`, `page`, `page_size` optional query parameters | `200` paginated facility envelope | Page-number pagination; relevance ordering for `q`, otherwise name + id | Read-only |
+| GET | `/api/facilities/{facility_id}` | `apps.resources.views.FacilityDetailView` | No | `AllowAny`; no authentication classes; CORS enabled | Path UUID | `200` full facility; `404` absent | None | Read-only |
+| GET | `/api/facilities/{facility_id}/availability` | `apps.reservations.views.FacilityAvailabilityView` | No | `AllowAny`; no authentication classes; CORS enabled | `date` required Jalali date; `sessions` optional integer, default 1 | `200` facility summary, price breakdown, and N-hour slots with `available`; `400`; `404` | Slots restricted by opening hours and future time; held/taken slots flagged unavailable | Expires stale holds before calculation |
+| GET | `/api/reservations` | `apps.reservations.views.ReservationListCreateView` | Yes — Bearer | `IsAuthenticatedUser`; non-staff own only, staff all | `status`, `facility`, `date` Jalali, `page`, `page_size` | `200` paginated reservation envelope; `400`; `401` | Page-number pagination, newest start first | Lazily completes past reservations and expires stale holds |
+| POST | `/api/reservations` | `apps.reservations.views.ReservationListCreateView` | Yes — Bearer | `IsAuthenticatedUser` | `facility` UUID, `date` Jalali, `startTime`, `sessions`, `players`; price fields ignored | `201` `{reservation, payment, paymentUrl}`; `400`; `401`; `409` | None | Creates pending reservation, hourly slots, and payment; locks facility row and expires stale holds |
+| GET | `/api/reservations/{reservation_id}` | `apps.reservations.views.ReservationDetailView` | Yes — Bearer | `IsReservationOwnerOrStaff` | Path UUID | `200` reservation; `401`; `403`; `404` | None | Expires stale holds before returning |
+| POST | `/api/reservations/{reservation_id}/cancel` | `apps.reservations.views.ReservationCancelView` | Yes — Bearer | `IsReservationOwnerOrStaff` | Empty body | `200` cancelled reservation; `401`; `403`; `404`; `409` | None | Cancels before start, deactivates slots, cancels initiated payment; no refund processing |
+| POST | `/api/payments/callback` | `apps.reservations.views.PaymentCallbackView` | No | `AllowAny`; HMAC signature required; `ScopedRateThrottle` `payment_callback` 120/min | `authority`, `status`, `amount`, `signature`, optional `reference` | `200` `{payment, reservation}`; `400`; `404`; `409` | None | Verifies signature/amount/expiry; confirms only on success; duplicate success idempotent |
+| POST | `/api/payments/initiate` | `apps.reservations.views.PaymentInitiateView` | Yes — Bearer | `IsReservationOwnerOrStaff` | `reservationId` UUID | `200` `{reservation, payment, paymentUrl}`; `400`; `401`; `403`; `404`; `409` | None | Returns existing payment session only |
+| GET | `/api/payments/{payment_id}` | `apps.reservations.views.PaymentDetailView` | Yes — Bearer | `IsPaymentOwnerOrStaff` | Path UUID | `200` payment; `401`; `403`; `404` | None | Read-only |
+| POST | `/api/payments/{payment_id}/verify` | `apps.reservations.views.PaymentVerifyView` | Yes — Bearer | `IsPaymentOwnerOrStaff` | Empty body | `200` `{payment, reservation}`; `401`; `403`; `404` | None | Expires stale hold and reports state; callback is the only confirmation path |
 
 Notes:
 
@@ -218,7 +230,8 @@ mapped in `apps/common/exceptions.py`. See `docs/api_issues.md`.
 Collection endpoints use DRF page-number pagination through
 `apps.common.pagination.DefaultPagination`:
 
-- `GET /api/facilities` is the current paginated list endpoint.
+- `GET /api/facilities` and `GET /api/reservations` are the paginated list
+  endpoints.
 - The envelope is `{"count": N, "next": URL|null, "previous": URL|null,
   "results": [...]}`.
 - `page` selects the 1-based page; the default is `1`. An out-of-range page
@@ -228,13 +241,60 @@ Collection endpoints use DRF page-number pagination through
 - `next` and `previous` preserve the active filters and page size.
 - Facility results are ordered by relevance when `q` is present, otherwise by
   name with a primary-key tie-breaker for stable pages.
-- Filters (`q`, `city`, `type`) are manual query parameters; no filter or
-  ordering backends are configured. `?ordering=`, `?limit=`, and `?offset=` are
-  ignored.
+- Reservations are ordered newest start first with a primary-key tie-breaker.
+  Non-staff users only see their own; staff see all.
+- Filters (`q`, `city`, `type`, `status`, `facility`, `date`) are manual query
+  parameters; no filter or ordering backends are configured. `?ordering=`,
+  `?limit=`, and `?offset=` are ignored.
 
 New collection endpoints inherit page-number pagination from the global DRF
 settings; custom `APIView` implementations must invoke the shared pagination
 class explicitly.
+
+### 3b. Reservations, Jalali dates, and payments
+
+A reservation books an entire facility for consecutive one-hour sessions. The
+minimum is one hour; `RESERVATION_MAX_SESSIONS` (default 12) and
+`RESERVATION_MAX_PLAYERS` (default 100) are safety caps, not data-derived
+business limits. The server calculates duration and price as
+`Facility.price * sessions` and snapshots the facility price on the reservation.
+
+- `date` request/response fields are Jalali `YYYY-MM-DD`; slash separators and
+  Persian digits are accepted on input. Internal `start_at`/`end_at` values are
+  timezone-aware UTC timestamps.
+- `startTime`/`endTime` are local `HH:MM` values in `RESERVATION_TIMEZONE`
+  (`Asia/Tehran` by default). `startAt`/`endAt` are UTC ISO-8601 strings.
+- Availability and creation use the same opening-hours parser: the first
+  `HH:MM - HH:MM` range, overnight support, and 24/7 fallback for blank or
+  malformed values. `Facility.availability = false` blocks booking.
+- Pending-payment holds and confirmed reservations block slots. Holds expire
+  after `RESERVATION_PAYMENT_TTL_MINUTES` (default 15); expired holds are
+  released lazily and by `python manage.py close_reservations`.
+- Lifecycle: `pending_payment` → `confirmed` (verified callback) → `completed`
+  (end time passed), or `cancelled` (owner/staff before start or failed payment)
+  or `expired` (hold deadline). Payment status is separate: `initiated`, `paid`,
+  `failed`, `cancelled`, `expired`.
+- Reservation creation returns the payment session and frontend `paymentUrl`.
+  `POST /api/payments/initiate` is an idempotent resume endpoint, not a second
+  payment.
+- `POST /api/payments/callback` is public but requires an HMAC-SHA256 signature
+  over `authority:amount:status` using `RESERVATION_PAYMENT_SECRET`. The server
+  verifies signature, amount, expiry, and state before confirming. Duplicate
+  successful callbacks are idempotent. A redirect or frontend success flag is
+  never trusted.
+- Failed callbacks cancel the reservation and release slots. Cancelling a paid
+  reservation does not issue a refund; the mock gateway has no refund adapter.
+- Access: availability is public; reservation list/create/detail/cancel require
+  an active Bearer user. Owners can access their own reservations/payments;
+  staff can access all. The callback is public but signature-protected.
+- Error codes added for this domain: `invalid_booking`, `facility_unavailable`,
+  `slot_unavailable`, `reservation_not_cancellable`,
+  `invalid_payment_callback`, `payment_amount_mismatch`, `payment_expired`,
+  `payment_not_payable`.
+
+The mock gateway in `apps/reservations/gateways.py` exists only because the
+repository had no provider integration. A production deployment must replace it
+with a real adapter and server-side transaction verification.
 
 ### 4. CORS behavior
 
