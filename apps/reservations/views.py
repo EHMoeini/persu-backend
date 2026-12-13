@@ -25,7 +25,7 @@ from apps.resources.models import Facility
 
 from .hours import reservation_timezone
 from .jalali import format_jalali_date, parse_jalali_date
-from .models import Payment, Reservation, ReservationStatus
+from .models import Payment, PaymentStatus, Reservation, ReservationStatus
 from .permissions import IsPaymentOwnerOrStaff, IsReservationOwnerOrStaff
 from .serializers import (
     AvailabilityFacilitySerializer,
@@ -78,6 +78,14 @@ def _raise_api_error(exc: ReservationError) -> None:
 
 def _iso_utc(value: datetime) -> str:
     return value.astimezone(dt_timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _payment_url(payment: Payment) -> str:
+    """Only expose a redirect while the payment can still be completed."""
+
+    if payment.status != PaymentStatus.INITIATED:
+        return ""
+    return payment.gateway_payload.get("payment_url", "")
 
 
 class FacilityAvailabilityView(APIView):
@@ -332,7 +340,7 @@ class ReservationListCreateView(APIView):
         payload = {
             "reservation": reservation,
             "payment": payment,
-            "paymentUrl": payment.gateway_payload.get("payment_url", ""),
+            "paymentUrl": _payment_url(payment),
         }
         return Response(
             ReservationCreateResponseSerializer(payload).data,
@@ -532,7 +540,7 @@ class PaymentInitiateView(APIView):
         payload = {
             "reservation": reservation,
             "payment": payment,
-            "paymentUrl": payment.gateway_payload.get("payment_url", ""),
+            "paymentUrl": _payment_url(payment),
         }
         return Response(ReservationCreateResponseSerializer(payload).data)
 

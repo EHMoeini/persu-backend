@@ -324,6 +324,28 @@ def test_verify_endpoint_reports_confirmed_after_callback(auth_client):
     )
 
 
+def test_payment_initiate_omits_redirect_after_confirmation(auth_client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+    payment = created["payment"]
+    confirmed = auth_client.post(
+        "/api/payments/callback",
+        callback_payload(payment["authority"], payment["amount"]),
+        format="json",
+    )
+    assert confirmed.status_code == 200
+
+    response = auth_client.post(
+        "/api/payments/initiate",
+        {"reservationId": created["reservation"]["id"]},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["payment"]["status"] == PaymentStatus.PAID
+    assert response.json()["paymentUrl"] == ""
+
+
 def test_payment_initiate_is_idempotent(
     auth_client,
     other_auth_client,
