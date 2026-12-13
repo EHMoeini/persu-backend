@@ -273,6 +273,7 @@ REST_FRAMEWORK = {
         "auth_logout": "30/min",
         "auth_otp_send": "5/min",
         "auth_otp_verify": "10/min",
+        "payment_callback": "120/min",
     },
 }
 
@@ -282,12 +283,17 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Persu API",
     "DESCRIPTION": (
-        "Phone-based authentication and authenticated profile API.\n\n"
+        "Phone-based authentication, facility search, sports-field "
+        "reservations, and server-verified payments.\n\n"
         "**Authentication:** protected endpoints accept "
         "`Authorization: Bearer <accessToken>`. Obtain an access token from "
         "`POST /auth/login` or `POST /auth/register`, then use the Swagger UI "
         "**Authorize** button. Refresh tokens are opaque credentials and are only "
         "accepted by `POST /auth/refresh` and `POST /auth/logout`.\n\n"
+        "**Reservations:** booking dates are Jalali `YYYY-MM-DD`; times are "
+        "local to `RESERVATION_TIMEZONE` (Asia/Tehran by default) and stored as "
+        "UTC. A reservation is `pending_payment` until a signed payment callback "
+        "is verified server-side. See the Reservations and Payments tags.\n\n"
         "**Errors:** failed requests use a consistent envelope: "
         '`{"error": {"code": "...", "message": "..."}}`. Validation failures '
         "return `400` with code `validation_error`; malformed JSON also returns "
@@ -329,7 +335,22 @@ SPECTACULAR_SETTINGS = {
         },
         {
             "name": "Facilities",
-            "description": "Public facility search.",
+            "description": "Public facility search and availability.",
+        },
+        {
+            "name": "Reservations",
+            "description": (
+                "Authenticated facility booking, listing, cancellation, and "
+                "the Jalali/Tehran-time boundary for reservation times."
+            ),
+        },
+        {
+            "name": "Payments",
+            "description": (
+                "Payment initiation is part of reservation creation. Signed "
+                "callbacks verify payments server-side; payment status is "
+                "separate from reservation status."
+            ),
         },
     ],
 }
