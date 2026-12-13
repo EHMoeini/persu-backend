@@ -128,6 +128,13 @@ class Reservation(models.Model):
                 condition=models.Q(total_price__gte=0),
                 name="reservation_total_non_negative",
             ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    total_price=models.F("price_per_session")
+                    * models.F("sessions")
+                ),
+                name="reservation_total_consistent",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -234,6 +241,12 @@ class Payment(models.Model):
         ordering = ("-created_at",)
         indexes = [
             models.Index(fields=("status", "created_at"), name="payment_status_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gte=0),
+                name="payment_amount_non_negative",
+            ),
         ]
 
     def __str__(self) -> str:

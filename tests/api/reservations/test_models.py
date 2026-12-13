@@ -50,6 +50,16 @@ def test_sessions_must_be_positive():
             make_reservation(sessions=0)
 
 
+def test_total_price_must_match_price_times_sessions():
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            make_reservation(
+                sessions=2,
+                price_per_session=Decimal("100000.00"),
+                total_price=Decimal("100000.00"),
+            )
+
+
 def test_players_must_be_positive():
     with pytest.raises(IntegrityError):
         with transaction.atomic():
@@ -124,6 +134,17 @@ def test_payment_authority_is_unique():
         with transaction.atomic():
             Payment.objects.create(
                 **{**values, "reservation": other, "status": PaymentStatus.INITIATED}
+            )
+
+
+def test_payment_amount_must_be_non_negative():
+    reservation = make_reservation()
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            Payment.objects.create(
+                reservation=reservation,
+                authority="negative-amount",
+                amount=Decimal("-1.00"),
             )
 
 
