@@ -10,6 +10,7 @@ from apps.accounts.authentication import BearerAuthentication
 from apps.accounts.permissions import IsAuthenticatedUser
 from apps.accounts.schema import UserResponseSerializer
 from apps.accounts.serializers import UserSerializer
+from apps.common.pagination import DefaultPagination
 from apps.common.schema import error_response
 
 from .models import Facility
@@ -27,6 +28,7 @@ class FacilityListView(APIView):
 
     authentication_classes = []
     permission_classes = [AllowAny]
+    pagination_class = DefaultPagination
 
     @extend_schema(
         tags=["Facilities"],
@@ -39,8 +41,9 @@ class FacilityListView(APIView):
             "terms are recognized, so `شنا` finds pools and `فوتبال` finds "
             "artificial turf. Results are ordered by relevance. Each result "
             "includes its price, picture, rating, and availability. "
-            "A missing or blank `q` returns every facility. No authentication "
-            "is required."
+            "A missing or blank `q` returns every facility. Results are "
+            "paginated; use `page` and `page_size` to navigate. No "
+            "authentication is required."
         ),
         parameters=[
             OpenApiParameter(
@@ -64,6 +67,20 @@ class FacilityListView(APIView):
                 required=False,
                 description="Optional facility type filter (e.g. فوتسال, استخر).",
             ),
+            OpenApiParameter(
+                name="page",
+                type=int,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Page number (1-based).",
+            ),
+            OpenApiParameter(
+                name="page_size",
+                type=int,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Results per page (maximum 100).",
+            ),
         ],
         responses={
             200: OpenApiResponse(
@@ -84,10 +101,16 @@ class FacilityListView(APIView):
         if fac_type:
             qs = qs.filter(type__icontains=fac_type)
 
-        facilities = search_facilities(qs, query)
-        return Response(
-            {"facilities": FacilitySerializer(facilities, many=True).data}
-        )
+        if query:
+            facilities = search_facilities(qs, query)
+        else:
+            # Explicit tie-breaker keeps pages stable when names repeat.
+            facilities = qs.order_by("name", "id")
+
+        paginator = self.pagination_class()
+        page = paginator.paginate_queryset(facilities, request, view=self)
+        serializer = FacilitySerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
 
 class FacilityDetailView(APIView):

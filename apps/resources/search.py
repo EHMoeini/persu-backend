@@ -277,5 +277,6 @@ def search_facilities(queryset, query: str) -> list[Facility]:
         if score > 0:
             scored.append((score, facility.name, facility))
 
-    scored.sort(key=lambda item: (-item[0], item[1]))
+    # Name alone is not unique; the primary key makes page boundaries stable.
+    scored.sort(key=lambda item: (-item[0], item[1], str(item[2].pk)))
     return [facility for _, _, facility in scored]

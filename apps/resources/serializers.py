@@ -85,9 +85,12 @@ class FacilityDetailSerializer(serializers.ModelSerializer):
 
 
 class FacilityListResponseSerializer(serializers.Serializer):
-    """Facility search envelope."""
+    """Paginated facility search envelope."""
 
-    facilities = FacilitySerializer(many=True, read_only=True)
+    count = serializers.IntegerField()
+    next = serializers.CharField(allow_null=True)
+    previous = serializers.CharField(allow_null=True)
+    results = FacilitySerializer(many=True, read_only=True)
 
 
 class ProfileUpdateSerializer(serializers.ModelSerializer):
