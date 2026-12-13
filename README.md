@@ -606,7 +606,8 @@ marks the payment `paid` and the reservation `confirmed` in one transaction.
 - Failed callbacks cancel the reservation and release its slots.
 - `POST /api/payments/initiate` with `{"reservationId": "..."}` returns the
   existing session for a pending reservation. It does not create a second
-  payment.
+  payment. It returns a `paymentUrl` only while the payment is still
+  `initiated`; after confirmation it reports the paid state with an empty URL.
 - `POST /api/payments/{id}/verify` reports server-side state and expires a stale
   hold, but confirmation still happens only through the signed callback.
 - Unpaid reservations remain `pending_payment` and are never treated as
