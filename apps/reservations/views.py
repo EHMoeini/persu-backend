@@ -114,7 +114,7 @@ class FacilityAvailabilityView(APIView):
                 type=str,
                 location=OpenApiParameter.QUERY,
                 required=True,
-                description="Jalali date in YYYY-MM-DD format (e.g. 1404-09-22).",
+                description="Jalali date in YYYY-MM-DD format (e.g. 1405-09-22).",
             ),
             OpenApiParameter(
                 name="sessions",
