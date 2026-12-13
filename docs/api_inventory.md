@@ -1,7 +1,9 @@
 # Persu Backend — API Inventory and Frontend Contract
 
-Chunk 1 of 5. This document is an inventory only; no tests are added in this
-chunk.
+This document inventories the current API and frontend contract. The reservation
+and payment sections reflect the booking feature implemented on its feature
+branch; the generated OpenAPI schema at `/api/schema/` is authoritative for
+request and response fields.
 
 ## Scope and sources
 
@@ -12,8 +14,10 @@ Scanned files:
   `authentication.py`, `tokens.py`, `services.py`, `throttles.py`, `phone.py`,
   `models.py`, `admin.py`
 - `apps/resources/urls.py`, `views.py`, `serializers.py`
+- `apps/reservations/urls.py`, `views.py`, `serializers.py`, `services.py`,
+  `availability.py`, `hours.py`, `jalali.py`, `gateways.py`, `models.py`
 - `apps/common/urls.py`, `views.py`, `exceptions.py`, `handlers.py`
-- Existing tests under `apps/*/tests/`
+- Existing tests under `apps/*/tests/` and `tests/api/`
 - `README.md`, `LOCAL_USAGE.md`, `.env.example`
 
 The project has **22 method-specific API endpoints on 20 paths** after the

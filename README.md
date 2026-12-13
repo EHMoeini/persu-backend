@@ -761,8 +761,9 @@ Authorization: Bearer <access token>
   `CORS_ALLOWED_ORIGINS`. Preflight allows `Authorization`, `Content-Type`, and
   the frontend headers `X-App-Version`, `x-platform`, `X-Client-Locale`, and
   `x-seconds-from-utc`.
-- There are no role-specific API permissions. Any active authenticated user can
-  read and update only their own profile.
+- There are no role-specific profile permissions. Any active authenticated user
+  can read and update only their own profile. Staff additionally have read and
+  management access to reservations and payments, as described above.
 - Missing, expired, malformed, or wrong-type tokens return `401` with an
   `unauthorized` error code.
 
