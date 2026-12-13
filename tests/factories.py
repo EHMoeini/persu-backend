@@ -11,6 +11,7 @@ import factory
 from django.utils import timezone
 
 from apps.accounts.models import RefreshToken, User
+from apps.resources.models import Facility
 
 DEFAULT_PASSWORD = "correct horse battery staple"
 
@@ -38,6 +39,26 @@ class UserFactory(factory.django.DjangoModelFactory):
         self.set_password(extracted or DEFAULT_PASSWORD)
         if create:
             self.save(update_fields=["password"])
+
+
+class FacilityFactory(factory.django.DjangoModelFactory):
+    """Bookable facility with a predictable hourly price."""
+
+    class Meta:
+        model = Facility
+
+    id = factory.LazyFunction(uuid.uuid4)
+    name = factory.Sequence(lambda n: f"Sports Facility {n:04d}")
+    description = "Test facility"
+    category = "Football"
+    type = "Football Field"
+    location = "Tehran"
+    city = "Tehran"
+    province = "Tehran"
+    price = "100000.00"
+    rating = "4.5"
+    availability = True
+    opening_hours = "08:00 - 23:00"
 
 
 class RefreshTokenFactory(factory.django.DjangoModelFactory):

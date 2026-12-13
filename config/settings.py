@@ -104,6 +104,7 @@ INSTALLED_APPS = [
     "apps.common",
     "apps.accounts",
     "apps.resources",
+    "apps.reservations",
 ]
 
 MIDDLEWARE = [
@@ -332,6 +333,40 @@ SPECTACULAR_SETTINGS = {
         },
     ],
 }
+
+# ---------------------------------------------------------------------------
+# Reservations and payments
+# ---------------------------------------------------------------------------
+# Booking times are interpreted in this timezone at the API boundary and stored
+# as UTC. The Jalali calendar is used only for request/response representation.
+RESERVATION_TIMEZONE = os.getenv("RESERVATION_TIMEZONE", "Asia/Tehran").strip()
+RESERVATION_PAYMENT_TTL_MINUTES = env_int(
+    "RESERVATION_PAYMENT_TTL_MINUTES", 15
+)
+RESERVATION_MAX_SESSIONS = env_int("RESERVATION_MAX_SESSIONS", 12)
+RESERVATION_MAX_PLAYERS = env_int("RESERVATION_MAX_PLAYERS", 100)
+RESERVATION_PAYMENT_REDIRECT_URL = os.getenv(
+    "RESERVATION_PAYMENT_REDIRECT_URL",
+    "http://localhost:3000/payment",
+).strip()
+# The mock gateway signs callbacks with this secret. Replace the adapter (and
+# this setting) when a real payment provider is integrated.
+RESERVATION_PAYMENT_SECRET = os.getenv(
+    "RESERVATION_PAYMENT_SECRET", SECRET_KEY
+).strip()
+
+if RESERVATION_PAYMENT_TTL_MINUTES <= 0:
+    raise ImproperlyConfigured(
+        "RESERVATION_PAYMENT_TTL_MINUTES must be positive."
+    )
+if RESERVATION_MAX_SESSIONS <= 0:
+    raise ImproperlyConfigured("RESERVATION_MAX_SESSIONS must be positive.")
+if RESERVATION_MAX_PLAYERS <= 0:
+    raise ImproperlyConfigured("RESERVATION_MAX_PLAYERS must be positive.")
+if len(RESERVATION_PAYMENT_SECRET) < 32:
+    raise ImproperlyConfigured(
+        "RESERVATION_PAYMENT_SECRET must be at least 32 characters."
+    )
 
 # Access JWT settings.
 AUTH_JWT = {
