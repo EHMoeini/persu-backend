@@ -36,13 +36,16 @@ def _blocked_starts(
     if not candidates:
         return set()
 
-    first_start = candidates[0].start_at
+    # A one-hour slot immediately before the first candidate cannot overlap it,
+    # but a slot that starts up to one hour earlier can. Include that buffer so
+    # non-aligned historical slots are still detected as blocking.
+    first_start = candidates[0].start_at - timedelta(hours=1)
     last_end = candidates[-1].end_at
     return set(
         ReservationSlot.objects.filter(
             facility=facility,
             is_active=True,
-            start_at__gte=first_start,
+            start_at__gt=first_start,
             start_at__lt=last_end,
         ).values_list("start_at", flat=True)
     )
@@ -70,14 +73,15 @@ def build_availability(
 
     slots = []
     for candidate in candidates:
-        required_starts = {
-            candidate.start_at + timedelta(hours=hour)
-            for hour in range(sessions)
-        }
+        overlaps = any(
+            blocked_start < candidate.end_at
+            and blocked_start + timedelta(hours=1) > candidate.start_at
+            for blocked_start in blocked
+        )
         slots.append(
             SlotAvailability(
                 slot=candidate,
-                available=facility_bookable and not (required_starts & blocked),
+                available=facility_bookable and not overlaps,
             )
         )
 

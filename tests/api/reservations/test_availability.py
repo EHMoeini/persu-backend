@@ -140,6 +140,34 @@ def test_availability_is_blocked_by_active_slot():
     assert result.total_price == Decimal("100000.00")
 
 
+def test_availability_detects_partial_overlap_from_non_aligned_slot():
+    facility = FacilityFactory(opening_hours="08:00 - 12:00")
+    start = datetime(2025, 12, 14, 9, 30, tzinfo=TEHRAN)
+    reservation = build_reservation(facility, start)
+
+    ReservationSlot.objects.create(
+        reservation=reservation,
+        facility=facility,
+        start_at=start.astimezone(dt_timezone.utc),
+    )
+
+    result = build_availability(
+        facility,
+        date(2025, 12, 14),
+        sessions=1,
+        now=NOW,
+    )
+    availability = {
+        item.slot.start.strftime("%H:%M"): item.available
+        for item in result.slots
+    }
+
+    assert availability["08:00"] is True
+    assert availability["09:00"] is False
+    assert availability["10:00"] is False
+    assert availability["11:00"] is True
+
+
 def test_multi_session_block_is_unavailable_if_any_hour_is_taken():
     facility = FacilityFactory(opening_hours="08:00 - 12:00")
     start = datetime(2025, 12, 14, 9, 0, tzinfo=TEHRAN)
