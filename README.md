@@ -468,7 +468,7 @@ payment-provider integration.
   and returned both as local `start`/`end` (`HH:MM`) and UTC
   `startAt`/`endAt`.
 
-`GET /api/facilities/{facility_id}/availability?date=1404-09-22&sessions=2`
+`GET /api/facilities/{facility_id}/availability?date=1405-09-22&sessions=2`
 returns candidate blocks and marks each as available or taken:
 
 ```json
@@ -482,8 +482,8 @@ returns candidate blocks and marks each as available or taken:
     "price": 150000.0,
     "availability": true
   },
-  "date": "1404-09-22",
-  "gregorianDate": "2025-12-13",
+  "date": "1405-09-22",
+  "gregorianDate": "2026-12-13",
   "timezone": "Asia/Tehran",
   "sessions": 2,
   "durationMinutes": 120,
@@ -493,8 +493,8 @@ returns candidate blocks and marks each as available or taken:
     {
       "start": "10:00",
       "end": "12:00",
-      "startAt": "2025-12-13T06:30:00Z",
-      "endAt": "2025-12-13T08:30:00Z",
+      "startAt": "2026-12-13T06:30:00Z",
+      "endAt": "2026-12-13T08:30:00Z",
       "available": true
     }
   ]
@@ -508,7 +508,7 @@ returns candidate blocks and marks each as available or taken:
 ```json
 {
   "facility": "0d92ff6c-71c4-5b18-be83-d42db126cfe8",
-  "date": "1404-09-22",
+  "date": "1405-09-22",
   "startTime": "10:00",
   "sessions": 2,
   "players": 6
@@ -525,12 +525,12 @@ reservation, the initiated payment, and a frontend payment URL:
     "status": "pending_payment",
     "statusDisplay": "Pending payment",
     "facility": {"id": "...", "name": "...", "type": "...", "city": "...", "picture": "", "price": 150000.0},
-    "date": "1404-09-22",
-    "gregorianDate": "2025-12-13",
+    "date": "1405-09-22",
+    "gregorianDate": "2026-12-13",
     "startTime": "10:00",
     "endTime": "12:00",
-    "startAt": "2025-12-13T06:30:00Z",
-    "endAt": "2025-12-13T08:30:00Z",
+    "startAt": "2026-12-13T06:30:00Z",
+    "endAt": "2026-12-13T08:30:00Z",
     "sessions": 2,
     "players": 6,
     "pricePerSession": 150000.0,
