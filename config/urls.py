@@ -39,6 +39,7 @@ urlpatterns = [
     ),
     path("auth/", include("apps.accounts.auth_urls")),
     path("api/", include("apps.resources.urls")),
+    path("api/", include("apps.reservations.urls")),
     path("", include("apps.common.urls")),
 ]
 
