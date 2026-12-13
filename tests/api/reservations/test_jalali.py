@@ -53,6 +53,11 @@ def test_leap_year_detection():
         jalali_to_gregorian(1404, 12, 30)
 
 
+def test_maximum_supported_year_is_accepted():
+    converted = jalali_to_gregorian(3177, 1, 1)
+    assert gregorian_to_jalali(converted) == (3177, 1, 1)
+
+
 @pytest.mark.parametrize(
     "value",
     ["1404-13-01", "1404-07-31", "1404-12-30", "0000-01-01", "not-a-date"],

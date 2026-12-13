@@ -62,7 +62,7 @@ def _jal_cal(year: int) -> tuple[int, int, int]:
     ``leap_offset`` is 0 for leap years, matching ``jalaali-js``.
     """
 
-    if not MIN_YEAR <= year < MAX_YEAR:
+    if not MIN_YEAR <= year <= MAX_YEAR:
         raise ValueError("Jalali year is out of range.")
 
     gregorian_year = year + 621
