@@ -90,6 +90,41 @@ def test_swagger_documents_iran_phone_normalization_examples(client):
     assert "+989123456789" in check_description
 
 
+def test_facility_search_filters_and_detail_types_are_documented(client):
+    response = client.get(
+        reverse("schema"),
+        HTTP_ACCEPT="application/vnd.oai.openapi+json",
+    )
+
+    assert response.status_code == 200
+    schema = response.json()
+
+    parameters = {
+        parameter["name"]
+        for parameter in schema["paths"]["/api/facilities"]["get"]["parameters"]
+    }
+    assert {
+        "q",
+        "city",
+        "type",
+        "category",
+        "sport",
+        "min_rating",
+        "max_price",
+        "available",
+        "ordering",
+        "page",
+        "page_size",
+    } <= parameters
+
+    detail = schema["components"]["schemas"]["FacilityDetail"]["properties"]
+    for field in ("sports", "amenities", "images"):
+        assert detail[field]["type"] == "array"
+        assert detail[field]["items"]["type"] == "string"
+    assert "Toman" in detail["price"]["description"]
+    assert "IRR" in detail["price_irr"]["description"]
+
+
 def test_swagger_ui_uses_schema_endpoint(client):
     response = client.get(reverse("swagger-ui"))
 

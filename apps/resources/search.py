@@ -125,6 +125,97 @@ FIELD_WEIGHTS = {
     "description": 1,
 }
 
+# The frontend groups listings into a small number of sport families. Keep the
+# mapping here so both the public API and tests use the same aliases.
+SPORT_FAMILIES: dict[str, tuple[str, ...]] = {
+    "football": (
+        "football",
+        "فوتبال",
+        "فوتسال",
+        "soccer",
+        "futsal",
+        "چمن",
+        "turf",
+    ),
+    "paddle": (
+        "paddle",
+        "پدل",
+        "tennis",
+        "تنیس",
+        "racket",
+        "راکت",
+        "badminton",
+        "بدمینتون",
+        "table tennis",
+        "تنیس روی میز",
+        "پینگ پنگ",
+    ),
+    "basketball": ("basketball", "بسکتبال"),
+    "pool": ("pool", "swimming", "شنا", "استخر"),
+}
+
+SPORT_FAMILY_ALIASES = {
+    alias: family
+    for family, aliases in SPORT_FAMILIES.items()
+    for alias in (family, *aliases)
+}
+
+
+def facility_sport_text(facility: Facility) -> str:
+    """Return normalized category/type/sports text for a facility."""
+
+    values = [facility.category, facility.type]
+    if isinstance(facility.sports, (list, tuple)):
+        values.extend(str(value) for value in facility.sports)
+    return normalize_text(" ".join(value for value in values if value))
+
+
+def filter_by_sport_family(facilities, value: str):
+    """Filter facilities by a frontend sport family or a literal term."""
+
+    normalized = normalize_text(value)
+    if not normalized:
+        return facilities
+
+    family = SPORT_FAMILY_ALIASES.get(normalized, normalized)
+    terms = {
+        normalize_text(term)
+        for term in (family, *SPORT_FAMILIES.get(family, (normalized,)))
+    }
+    return [
+        facility
+        for facility in facilities
+        if any(_contains(facility_sport_text(facility), term) for term in terms)
+    ]
+
+
+def order_facilities(facilities, ordering: str = "relevance"):
+    """Return a stable list ordered by one of the supported public options."""
+
+    if ordering in {"", "relevance"}:
+        return facilities
+
+    reverse = ordering.startswith("-")
+    field = ordering.lstrip("-")
+    if field == "name":
+        key = lambda facility: (facility.name, str(facility.pk))
+    elif field == "rating":
+        key = lambda facility: (
+            facility.rating,
+            facility.name,
+            str(facility.pk),
+        )
+    elif field == "price":
+        key = lambda facility: (
+            facility.price,
+            facility.name,
+            str(facility.pk),
+        )
+    else:
+        return facilities
+
+    return sorted(facilities, key=key, reverse=reverse)
+
 
 def normalize_text(value: str) -> str:
     """Normalize Persian/Arabic variants, punctuation, and whitespace."""

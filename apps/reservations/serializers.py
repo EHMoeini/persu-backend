@@ -39,6 +39,7 @@ class ReservationFacilitySerializer(serializers.ModelSerializer):
         decimal_places=2,
         coerce_to_string=False,
         read_only=True,
+        help_text="Price per session in Toman.",
     )
 
     class Meta:
@@ -54,6 +55,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         decimal_places=2,
         coerce_to_string=False,
         read_only=True,
+        help_text="Amount charged in Toman.",
     )
     createdAt = serializers.DateTimeField(source="created_at", read_only=True)
     paidAt = serializers.DateTimeField(source="paid_at", read_only=True)
@@ -88,6 +90,7 @@ class ReservationSerializer(serializers.ModelSerializer):
         decimal_places=2,
         coerce_to_string=False,
         read_only=True,
+        help_text="Price per session in Toman.",
     )
     totalPrice = serializers.DecimalField(
         source="total_price",
@@ -95,6 +98,7 @@ class ReservationSerializer(serializers.ModelSerializer):
         decimal_places=2,
         coerce_to_string=False,
         read_only=True,
+        help_text="Total reservation price in Toman.",
     )
     statusDisplay = serializers.CharField(
         source="get_status_display",
@@ -251,6 +255,7 @@ class AvailabilityFacilitySerializer(serializers.ModelSerializer):
         decimal_places=2,
         coerce_to_string=False,
         read_only=True,
+        help_text="Price per session in Toman.",
     )
 
     class Meta:
@@ -277,11 +282,13 @@ class AvailabilityResponseSerializer(serializers.Serializer):
         max_digits=12,
         decimal_places=2,
         coerce_to_string=False,
+        help_text="Price per session in Toman.",
     )
     totalPrice = serializers.DecimalField(
         max_digits=12,
         decimal_places=2,
         coerce_to_string=False,
+        help_text="Total price for the requested sessions in Toman.",
     )
     slots = AvailabilitySlotSerializer(many=True)
 
@@ -289,7 +296,13 @@ class AvailabilityResponseSerializer(serializers.Serializer):
 class ReservationCreateResponseSerializer(serializers.Serializer):
     reservation = ReservationSerializer()
     payment = PaymentSerializer()
-    paymentUrl = serializers.CharField(allow_blank=True)
+    paymentUrl = serializers.CharField(
+        allow_blank=True,
+        help_text=(
+            "Server-provided payment page URL. The client must open this value "
+            "and must not construct payment URLs itself."
+        ),
+    )
 
 
 class PaginatedReservationResponseSerializer(serializers.Serializer):
@@ -302,7 +315,11 @@ class PaginatedReservationResponseSerializer(serializers.Serializer):
 class PaymentCallbackSerializer(serializers.Serializer):
     authority = serializers.CharField(max_length=128)
     status = serializers.ChoiceField(choices=sorted(CALLBACK_STATUSES))
-    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Callback-confirmed amount in Toman.",
+    )
     signature = serializers.CharField(max_length=128)
     reference = serializers.CharField(
         max_length=128,

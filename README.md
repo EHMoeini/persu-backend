@@ -450,6 +450,20 @@ small spelling mistakes are normalized. A missing or blank `q` matches every
 listing. Results are ordered by relevance (or by name when `q` is blank) and
 returned one page at a time. No matches return an empty `results` list.
 
+Optional server-side filters are `city`, `type`, `category`, `sport`,
+`min_rating`, `max_price`, and `available`; filters are applied before
+pagination. `sport` accepts the frontend families `football`, `paddle`,
+`basketball`, and `pool`, plus Persian names such as `فوتبال`, `تنیس`, and
+`استخر`. `ordering` accepts `name`, `rating`, or `price`, with a leading `-` for
+descending order. The detail response includes a deduplicated `images` gallery
+and typed string arrays for `sports` and `amenities`.
+
+Prices exposed by the API (`price`, `pricePerSession`, `totalPrice`, and
+`Payment.amount`) are in **Toman**. The scraped fixture also exposes the
+original source amount as `price_irr` in IRR; it is informational and is not
+used to calculate reservations. A future real payment gateway must convert the
+Toman charge to the provider's expected unit at the adapter boundary.
+
 ### Reservations and payments
 
 #### Model and lifecycle
@@ -711,6 +725,8 @@ GET /api/facilities?city=تهران&page_size=10
 GET /api/facilities?q=artificial%20turf
 GET /api/facilities?q=%D8%B4%D9%86%D8%A7
 GET /api/facilities?q=helicopter
+GET /api/facilities?sport=pool&city=تهران&available=true
+GET /api/facilities?category=Football&min_rating=4.5&ordering=-price
 ```
 
 Example response:

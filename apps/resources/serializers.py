@@ -14,6 +14,7 @@ class FacilitySerializer(serializers.ModelSerializer):
         max_digits=12,
         decimal_places=2,
         coerce_to_string=False,
+        help_text="Bookable price per session in Toman.",
     )
     rating = serializers.DecimalField(
         max_digits=2,
@@ -44,12 +45,40 @@ class FacilityDetailSerializer(serializers.ModelSerializer):
         max_digits=12,
         decimal_places=2,
         coerce_to_string=False,
+        help_text="Bookable price per session in Toman.",
+    )
+    price_irr = serializers.IntegerField(
+        allow_null=True,
+        read_only=True,
+        help_text="Original source price in IRR, when available.",
     )
     rating = serializers.DecimalField(
         max_digits=2,
         decimal_places=1,
         coerce_to_string=False,
     )
+    sports = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="Sports available at this facility.",
+    )
+    amenities = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="Amenities available at this facility.",
+    )
+    images = serializers.SerializerMethodField(
+        help_text="Deduplicated gallery URLs derived from the source data.",
+    )
+
+    def get_images(self, facility: Facility) -> list[str]:
+        return list(
+            dict.fromkeys(
+                url
+                for url in (facility.picture, facility.image_url)
+                if url
+            )
+        )
 
     class Meta:
         model = Facility
@@ -77,6 +106,7 @@ class FacilityDetailSerializer(serializers.ModelSerializer):
             "opening_hours",
             "sports",
             "amenities",
+            "images",
             "gender",
             "image_url",
             "source_name",
@@ -91,6 +121,77 @@ class FacilityListResponseSerializer(serializers.Serializer):
     next = serializers.CharField(allow_null=True)
     previous = serializers.CharField(allow_null=True)
     results = FacilitySerializer(many=True, read_only=True)
+
+
+class FacilitySearchQuerySerializer(serializers.Serializer):
+    """Validated public facility search filters."""
+
+    q = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=200,
+        help_text="Partial search text in Persian or English.",
+    )
+    city = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=100,
+        help_text="Optional city filter.",
+    )
+    type = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=100,
+        help_text="Optional facility type filter.",
+    )
+    category = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=100,
+        help_text="Optional category filter.",
+    )
+    sport = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=100,
+        help_text=(
+            "Optional sport-family filter such as football, paddle, "
+            "basketball, or pool. Persian names are also accepted."
+        ),
+    )
+    min_rating = serializers.DecimalField(
+        required=False,
+        max_digits=2,
+        decimal_places=1,
+        min_value=0,
+        max_value=5,
+    )
+    max_price = serializers.DecimalField(
+        required=False,
+        max_digits=12,
+        decimal_places=2,
+        min_value=0,
+    )
+    available = serializers.BooleanField(
+        required=False,
+        help_text="When true, only facilities currently marked available.",
+    )
+    ordering = serializers.ChoiceField(
+        required=False,
+        choices=(
+            "relevance",
+            "name",
+            "-name",
+            "rating",
+            "-rating",
+            "price",
+            "-price",
+        ),
+        help_text=(
+            "Result order. Relevance is the default when q is supplied; "
+            "otherwise name is used."
+        ),
+    )
 
 
 class ProfileUpdateSerializer(serializers.ModelSerializer):

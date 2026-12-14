@@ -14,10 +14,15 @@ from apps.common.pagination import DefaultPagination
 from apps.common.schema import error_response
 
 from .models import Facility
-from .search import search_facilities
+from .search import (
+    filter_by_sport_family,
+    order_facilities,
+    search_facilities,
+)
 from .serializers import (
     FacilityDetailSerializer,
     FacilityListResponseSerializer,
+    FacilitySearchQuerySerializer,
     FacilitySerializer,
     ProfileUpdateSerializer,
 )
@@ -39,10 +44,15 @@ class FacilityListView(APIView):
             "tolerant of Persian/Arabic character variants (`ي`/`ی`, `ك`/`ک`), "
             "extra spaces, and ZWNJ, and small spelling variations. Related "
             "terms are recognized, so `شنا` finds pools and `فوتبال` finds "
-            "artificial turf. Results are ordered by relevance. Each result "
-            "includes its price, picture, rating, and availability. "
-            "A missing or blank `q` returns every facility. Results are "
-            "paginated; use `page` and `page_size` to navigate. No "
+            "artificial turf. Optional `city`, `type`, `category`, `sport`, "
+            "`min_rating`, `max_price`, and `available` filters are applied "
+            "before pagination. `sport` accepts the frontend families "
+            "`football`, `paddle`, `basketball`, and `pool`, as well as Persian "
+            "names. Results default to relevance when `q` is supplied and name "
+            "order otherwise; use `ordering` to choose `name`, `rating`, or "
+            "`price` (prefix with `-` for descending). Prices are Toman. Each "
+            "result includes its price, picture, rating, and availability. "
+            "Results are paginated; use `page` and `page_size` to navigate. No "
             "authentication is required."
         ),
         parameters=[
@@ -58,7 +68,7 @@ class FacilityListView(APIView):
                 type=str,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Optional exact city filter (e.g. تهران).",
+                description="Optional partial city filter (e.g. تهران).",
             ),
             OpenApiParameter(
                 name="type",
@@ -66,6 +76,69 @@ class FacilityListView(APIView):
                 location=OpenApiParameter.QUERY,
                 required=False,
                 description="Optional facility type filter (e.g. فوتسال, استخر).",
+            ),
+            OpenApiParameter(
+                name="category",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    "Optional category or sport-family filter (e.g. Football, "
+                    "Swimming, football, pool)."
+                ),
+            ),
+            OpenApiParameter(
+                name="sport",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    "Sport-family filter: football, paddle, basketball, or "
+                    "pool. Persian names are also accepted."
+                ),
+            ),
+            OpenApiParameter(
+                name="min_rating",
+                type=float,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Minimum rating from 0 to 5.",
+            ),
+            OpenApiParameter(
+                name="max_price",
+                type=float,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Maximum price per session in Toman.",
+            ),
+            OpenApiParameter(
+                name="available",
+                type=bool,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    "When true, return only facilities currently marked "
+                    "available; false returns only unavailable facilities."
+                ),
+            ),
+            OpenApiParameter(
+                name="ordering",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[
+                    "relevance",
+                    "name",
+                    "-name",
+                    "rating",
+                    "-rating",
+                    "price",
+                    "-price",
+                ],
+                description=(
+                    "Result order. Relevance is the default when q is supplied; "
+                    "name order is the default otherwise."
+                ),
             ),
             OpenApiParameter(
                 name="page",
@@ -87,25 +160,47 @@ class FacilityListView(APIView):
                 response=FacilityListResponseSerializer,
                 description="Matching facilities.",
             ),
+            400: error_response("Invalid search filter (`validation_error`)."),
             500: error_response("Unhandled server error (`internal_error`)."),
         },
     )
     def get(self, request) -> Response:
-        query = (request.query_params.get("q") or "").strip()
-        city = (request.query_params.get("city") or "").strip()
-        fac_type = (request.query_params.get("type") or "").strip()
+        filters = FacilitySearchQuerySerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        options = filters.validated_data
+
+        query = (options.get("q") or "").strip()
+        city = (options.get("city") or "").strip()
+        fac_type = (options.get("type") or "").strip()
+        category = (options.get("category") or "").strip()
+        sport = (options.get("sport") or "").strip()
+        ordering = options.get("ordering") or ""
 
         qs = Facility.objects.all()
         if city:
             qs = qs.filter(city__icontains=city)
         if fac_type:
             qs = qs.filter(type__icontains=fac_type)
+        if "min_rating" in options:
+            qs = qs.filter(rating__gte=options["min_rating"])
+        if "max_price" in options:
+            qs = qs.filter(price__lte=options["max_price"])
+        if "available" in request.query_params:
+            qs = qs.filter(availability=options["available"])
 
         if query:
             facilities = search_facilities(qs, query)
         else:
             # Explicit tie-breaker keeps pages stable when names repeat.
-            facilities = qs.order_by("name", "id")
+            facilities = list(qs.order_by("name", "id"))
+
+        if category:
+            facilities = filter_by_sport_family(facilities, category)
+        if sport:
+            facilities = filter_by_sport_family(facilities, sport)
+
+        if ordering:
+            facilities = order_facilities(facilities, ordering)
 
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(facilities, request, view=self)
