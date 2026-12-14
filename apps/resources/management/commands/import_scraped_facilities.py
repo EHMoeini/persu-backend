@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -56,10 +57,11 @@ class Command(BaseCommand):
         if options["clear"]:
             Facility.objects.all().delete()
 
-        objs = []
+        objs_by_id: dict[uuid.UUID, Facility] = {}
         for item in data:
             if item.get("model") != "resources.facility":
                 continue
+            pk = uuid.UUID(str(item["pk"]))
             fields = dict(item["fields"])
             price_irr = fields.get("price_irr")
             toman = Decimal(price_irr // 10) if price_irr else Decimal("0")
@@ -71,7 +73,9 @@ class Command(BaseCommand):
             fields["rating"] = rating_val
             fields.setdefault("picture", fields.get("image_url", "")[:500])
             fields.setdefault("availability", True)
-            objs.append(Facility(id=item["pk"], **fields))
+            objs_by_id[pk] = Facility(id=pk, **fields)
+
+        objs = list(objs_by_id.values())
 
         with transaction.atomic():
             Facility.objects.bulk_create(

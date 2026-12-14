@@ -56,6 +56,45 @@ class ImportScrapedFacilitiesCommandTests(APITestCase):
         self.assertEqual(imported.price, 100_000)
         self.assertTrue(imported.availability)
 
+    def test_deduplicates_duplicate_pks_keeping_latest_values(self):
+        facility_id = uuid.uuid4()
+        fixture = [
+            {
+                "model": "resources.facility",
+                "pk": str(facility_id),
+                "fields": {
+                    "name": "Initial facility",
+                    "type": "Sports Hall",
+                    "price_irr": 1_000_000,
+                },
+            },
+            {
+                "model": "resources.facility",
+                "pk": facility_id.hex.upper(),
+                "fields": {
+                    "name": "Latest facility",
+                    "type": "Swimming Pool",
+                    "price_irr": 2_500_000,
+                },
+            },
+        ]
+        path = Path(self._temp_fixture(fixture))
+        output = StringIO()
+
+        call_command(
+            "import_scraped_facilities",
+            file=str(path),
+            if_empty=True,
+            stdout=output,
+        )
+
+        self.assertIn("Imported 1 scraped facilities", output.getvalue())
+        self.assertEqual(Facility.objects.count(), 1)
+        imported = Facility.objects.get(pk=facility_id)
+        self.assertEqual(imported.name, "Latest facility")
+        self.assertEqual(imported.type, "Swimming Pool")
+        self.assertEqual(imported.price, 250_000)
+
     def _temp_fixture(self, data) -> str:
         # Use a temporary file without requiring a pytest fixture.
         handle = NamedTemporaryFile(
