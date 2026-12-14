@@ -27,7 +27,9 @@ services:
       AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-https://api.persu.fpna.ir}
       AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-https://persu.fpna.ir}
       RESERVATION_TIMEZONE: ${RESERVATION_TIMEZONE:-Asia/Tehran}
-      RESERVATION_PAYMENT_REDIRECT_URL: ${RESERVATION_PAYMENT_REDIRECT_URL:-https://persu.fpna.ir/payment}
+      # Always use the production frontend for payment redirects, regardless of
+      # what an older local .env.production file contains.
+      RESERVATION_PAYMENT_REDIRECT_URL: https://persu.fpna.ir/payment
       DB_ENGINE: sqlite
       SQLITE_PATH: /app/data/db.sqlite3
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/1}
