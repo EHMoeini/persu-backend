@@ -1,0 +1,63 @@
+# Production-oriented SQLite deployment.
+#
+# The named volume is the important part: it keeps the SQLite database outside
+# the container filesystem, so replacing the web container on a new deploy does
+# not wipe facilities, users, reservations, or payments.
+#
+# Usage:
+#   docker compose --env-file .env.production -f docker-compose.production.yml pull
+#   docker compose --env-file .env.production -f docker-compose.production.yml up -d
+#
+# For ArvanCloud Container, mount a persistent disk at /app/data instead of
+# using this file. Do not mount it at /app: that would hide the application.
+services:
+  web:
+    image: ${PERSU_BACKEND_IMAGE:-ghcr.io/ehmoeini/persu-backend:latest}
+    pull_policy: always
+    restart: unless-stopped
+    command: ["sh", "start.sh"]
+    env_file:
+      - .env.production
+    environment:
+      DJANGO_DEBUG: "false"
+      DJANGO_BEHIND_PROXY: "true"
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-api.persu.fpna.ir,persu.fpna.ir,backend,localhost,127.0.0.1}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://persu.fpna.ir}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-https://persu.fpna.ir,https://api.persu.fpna.ir}
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-https://api.persu.fpna.ir}
+      AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-https://persu.fpna.ir}
+      RESERVATION_TIMEZONE: ${RESERVATION_TIMEZONE:-Asia/Tehran}
+      RESERVATION_PAYMENT_REDIRECT_URL: ${RESERVATION_PAYMENT_REDIRECT_URL:-https://persu.fpna.ir/payment}
+      DB_ENGINE: sqlite
+      SQLITE_PATH: /app/data/db.sqlite3
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/1}
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      - persu_sqlite:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\"",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  persu_sqlite:

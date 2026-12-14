@@ -27,8 +27,23 @@ class Command(BaseCommand):
             action="store_true",
             help="Delete existing Facility rows before importing",
         )
+        parser.add_argument(
+            "--if-empty",
+            action="store_true",
+            help=(
+                "Only import when the facilities table is empty. Used by the "
+                "container startup command so a persistent database is not "
+                "rewritten on every deploy."
+            ),
+        )
 
     def handle(self, *args, **options) -> None:
+        if options["if_empty"] and Facility.objects.exists():
+            self.stdout.write(
+                "Facilities already exist; skipping scraped import."
+            )
+            return
+
         default_path = (
             Path(__file__).resolve().parents[2] / "fixtures" / "facilities.json"
         )

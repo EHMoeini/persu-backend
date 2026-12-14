@@ -16,8 +16,14 @@ RUN pip install --upgrade pip \
 
 COPY --chown=app:app . .
 
+# The data directory is the mount point for a persistent disk in production.
+# Keeping the default inside /app/data also makes the image safe to run without
+# an explicit SQLITE_PATH: startup will initialize the database there.
+ENV SQLITE_PATH=/app/data/db.sqlite3
+
 # Build-time secrets are placeholders; runtime values are supplied by the environment.
-RUN DJANGO_DEBUG=false \
+RUN mkdir -p /app/data \
+    && DJANGO_DEBUG=false \
     DJANGO_SECRET_KEY=build-only-secret-key-0123456789abcdefghijklmnopqrstuvwxyz \
     AUTH_JWT_SECRET=build-only-jwt-secret-0123456789abcdefghijklmnopqrstuvwxyz \
     python manage.py collectstatic --noinput \

@@ -118,12 +118,19 @@ python manage.py migrate
 If `DB_PASSWORD` is omitted, the test-only password from `config/settings.py`
 is used. Always set a real password for a shared database.
 
-### 4b. Seed optional mock facility listings
+### 4b. Seed facility listings
 
-The search API starts with an empty database. Populate it with 26 realistic
-Persian mock listings covering football and futsal pitches, swimming pools,
-tennis, badminton, table tennis, gyms, yoga, basketball, volleyball, martial
-arts, climbing, and a multi-sport hall:
+The repository includes a catalogue of 9,052 scraped sports facilities. Import
+it when the database is empty:
+
+```bash
+python manage.py import_scraped_facilities --if-empty
+```
+
+For a smaller, fully local demo catalogue, use the 26 realistic Persian mock
+listings covering football and futsal pitches, swimming pools, tennis,
+badminton, table tennis, gyms, yoga, basketball, volleyball, martial arts,
+climbing, and a multi-sport hall:
 
 ```bash
 python manage.py seed_facilities
@@ -139,11 +146,14 @@ the current mock listings:
 python manage.py seed_facilities --reset
 ```
 
-The deployment startup script runs `python manage.py seed_facilities --if-empty`
-after migrations, so an empty database is populated automatically, an older
-mock-only database is updated with the current Persian listings and has retired
-English mock rows removed, and a database that already contains real facilities
-is left untouched. When running `runserver` directly, run the seed command
+The deployment startup script runs
+`python manage.py import_scraped_facilities --if-empty` and then
+`python manage.py seed_facilities --if-empty` after migrations. An empty
+database is therefore populated with the scraped catalogue automatically; the
+mock seed is a fallback if the fixture is unavailable. An older mock-only
+database is updated with the current Persian listings and has retired English
+mock rows removed, while a database that already contains real facilities is
+left untouched. When running `runserver` directly, run the seed command
 manually.
 
 The mock definitions live in `apps/resources/mock_data.py`, so they are easy to
@@ -183,6 +193,28 @@ and testing, see [LOCAL_USAGE.md](LOCAL_USAGE.md).
 The repository includes a production-oriented stack: Gunicorn, WhiteNoise,
 PostgreSQL, and Redis. The Docker setup is intended for a test or staging
 environment; use HTTPS and a managed database for production.
+
+### Persistent SQLite deployment
+
+The image is also deployable as a single container with SQLite. The database
+must live on a persistent volume or disk; otherwise every new deploy starts
+from an empty filesystem. In Docker, use the named volume in
+`docker-compose.production.yml`:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.production.yml pull
+docker compose --env-file .env.production -f docker-compose.production.yml up -d
+```
+
+The volume is mounted at `/app/data`, and `SQLITE_PATH` points to
+`/app/data/db.sqlite3`. On ArvanCloud Container, mount a persistent disk at
+`/app/data` instead. See [DEPLOY_ARVAN.md](DEPLOY_ARVAN.md) for the full
+ArvanCloud setup.
+
+On the first start with an empty database, `start.sh` imports the bundled
+catalogue of 9,052 scraped facilities. If that fixture is unavailable, it falls
+back to the small mock catalogue. Existing databases are not overwritten on
+later starts.
 
 ### Docker Compose
 
@@ -238,6 +270,7 @@ deployment, set the environment variables first, then run:
 ```bash
 pip install -r requirements-prod.txt
 python manage.py migrate
+python manage.py import_scraped_facilities --if-empty
 python manage.py seed_facilities --if-empty
 python manage.py collectstatic --noinput
 gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3
