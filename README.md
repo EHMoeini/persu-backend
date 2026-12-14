@@ -31,7 +31,7 @@ Project layout:
 config/                 Django project settings and root URL configuration
 apps/accounts/          User model, phone normalization, tokens, auth API
 apps/resources/         Facility search API, profile API, mock data seeder
-apps/reservations/      Jalali dates, availability, reservations, mock payments
+apps/reservations/      Jalali dates, availability, reservations, payments
 apps/common/            Health endpoint and shared error handling
 Dockerfile              Production image using Gunicorn and WhiteNoise
 docker-compose.yml      PostgreSQL, Redis, and web services for test deployment
@@ -332,8 +332,16 @@ for any shared deployment.
 | `RESERVATION_PAYMENT_TTL_MINUTES` | `15` | How long an unpaid reservation blocks its slots. |
 | `RESERVATION_MAX_SESSIONS` | `12` | Safety cap on consecutive one-hour sessions per booking. |
 | `RESERVATION_MAX_PLAYERS` | `100` | Safety cap on the `players` field; the existing data model has no per-facility player limit. |
-| `RESERVATION_PAYMENT_REDIRECT_URL` | `http://localhost:3000/payment` | Frontend payment page; the mock gateway appends `?authority=...`. |
-| `RESERVATION_PAYMENT_SECRET` | Falls back to `DJANGO_SECRET_KEY` | HMAC secret for signed mock callbacks. Set a separate value for shared deployments; replace with a real gateway adapter before production. |
+| `RESERVATION_PAYMENT_REDIRECT_URL` | `http://localhost:3000/payment` | Frontend payment-result page; provider callbacks redirect here with the server-side `paymentId`, `reservationId`, and `status`. |
+| `RESERVATION_PAYMENT_SECRET` | Falls back to `DJANGO_SECRET_KEY` | HMAC secret for the local/test mock callback only. Ignored by the Zarinpal adapter. |
+| `PAYMENT_GATEWAY` | `mock` | `mock` for offline development/tests or `zarinpal` for the real gateway. Production should set `zarinpal`. |
+| `PAYMENT_HTTP_TIMEOUT_SECONDS` | `15` | Timeout for provider initiation and server-to-server verification requests. |
+| `ZARINPAL_MERCHANT_ID` | Empty | Required 36-character Zarinpal merchant id when `PAYMENT_GATEWAY=zarinpal`. Never expose it to the frontend. |
+| `ZARINPAL_CALLBACK_URL` | Empty | Required public backend callback, e.g. `https://api.persu.fpna.ir/api/payments/callback`. Do not point this at the frontend. |
+| `ZARINPAL_REQUEST_URL` | Zarinpal v4 request endpoint | Optional endpoint override for tests or a sandbox. |
+| `ZARINPAL_VERIFY_URL` | Zarinpal v4 verify endpoint | Optional endpoint override for tests or a sandbox. |
+| `ZARINPAL_START_PAY_URL` | `https://payment.zarinpal.com/pg/StartPay` | Optional StartPay base URL override. |
+| `ZARINPAL_DESCRIPTION` | `Persu facility reservation` | Description sent to Zarinpal. |
 
 ## API Documentation
 
@@ -389,10 +397,11 @@ the JSON API.
 | POST | `/api/reservations` | Creates a pending reservation and initiates payment. | Bearer access token; active user required. |
 | GET | `/api/reservations/{reservation_id}` | Returns reservation details. | Bearer; owner or staff. |
 | POST | `/api/reservations/{reservation_id}/cancel` | Cancels a pending/confirmed reservation before it starts. | Bearer; owner or staff. |
-| POST | `/api/payments/callback` | Signed payment-gateway callback; verifies and confirms. | None; valid HMAC signature required. |
+| GET | `/api/payments/callback` | Zarinpal browser return (`Authority`, `Status=OK\|NOK`); verifies successful payments server-to-server and redirects to the frontend result page. | None; provider query params. |
+| POST | `/api/payments/callback` | Signed mock-gateway JSON callback for local development and tests. | None; valid HMAC signature required. |
 | POST | `/api/payments/initiate` | Idempotently resumes the existing payment session for a reservation. | Bearer; owner or staff. |
 | GET | `/api/payments/{payment_id}` | Returns payment status. | Bearer; owner or staff. |
-| POST | `/api/payments/{payment_id}/verify` | Reports verified payment/reservation state; never confirms on its own. | Bearer; owner or staff. |
+| POST | `/api/payments/{payment_id}/verify` | Reports server-side state, expires a stale hold, and (with Zarinpal) performs a server-to-server inquiry to recover a missed callback. | Bearer; owner or staff. |
 | GET | `/api/facilities` | Searches facility listings by partial Persian/English text; `q` is optional. Results are paginated. | None; CORS enabled. |
 
 ### Request fields
@@ -471,8 +480,9 @@ and typed string arrays for `sports` and `amenities`.
 Prices exposed by the API (`price`, `pricePerSession`, `totalPrice`, and
 `Payment.amount`) are in **Toman**. The scraped fixture also exposes the
 original source amount as `price_irr` in IRR; it is informational and is not
-used to calculate reservations. A future real payment gateway must convert the
-Toman charge to the provider's expected unit at the adapter boundary.
+used to calculate reservations. The Zarinpal adapter converts Toman to IRR
+(multiplying by 10) only inside the provider request; API and database values
+remain Toman.
 
 ### Reservations and payments
 
@@ -498,15 +508,21 @@ Reservation status is separate from payment status:
 | Payment status | Meaning |
 | --- | --- |
 | `initiated` | Payment session exists; reservation is not confirmed. |
-| `paid` | Signed callback verified and reservation confirmed. |
+| `paid` | Provider payment was verified server-side and the reservation confirmed. |
 | `failed` | Gateway reported failure; reservation is cancelled. |
 | `cancelled` | Reservation was cancelled while payment was pending. |
 | `expired` | Payment hold deadline passed. |
 
-Only a verified payment callback can move a reservation to `confirmed`.
-Cancellation of an already-paid reservation does **not** process a refund; the
-mock gateway has no refund API. This is an explicit limitation for the future
-payment-provider integration.
+Only a verified provider callback (or a server-to-server provider inquiry from
+the verify endpoint) can move a reservation to `confirmed`.
+
+**Refund policy:** v1 does not implement an automatic PSP refund API.
+Cancelling a paid reservation marks it cancelled but leaves the payment `paid`
+for manual reconciliation. A successful provider charge that arrives after the
+hold expired is recorded as `expired` with the provider reference in
+`gateway_payload.late_success_reference`; staff must refund it through the
+Zarinpal dashboard. This limitation is explicit and should be replaced with an
+audited refund workflow before high-volume production use.
 
 #### Availability rules
 
@@ -629,31 +645,42 @@ future-time, and overlap checks are repeated on the server during creation.
 
 #### Payment workflow and security
 
-The repository has no real payment provider, so `apps/reservations/gateways.py`
-implements a **development/test mock gateway** behind the same boundary a real
-adapter would use. Reservation creation initiates one payment and stores a unique
-`authority`. The frontend redirects the user to `paymentUrl`.
+`apps/reservations/gateways.py` has two adapters behind one server-side
+boundary:
 
-The gateway callback is public but must carry a valid HMAC-SHA256 signature:
+- `PAYMENT_GATEWAY=mock` (default): offline HMAC-signed adapter for local
+  development and tests.
+- `PAYMENT_GATEWAY=zarinpal`: Zarinpal REST v4 adapter. It sends the amount in
+  IRR (API/database values stay in Toman), returns the provider StartPay URL,
+  and verifies successful browser returns with the Zarinpal verify endpoint.
 
-```http
-POST /api/payments/callback
-Content-Type: application/json
+Reservation creation initiates one payment and stores a unique provider
+authority. The frontend must open the server-provided `paymentUrl`; it must
+never construct a provider URL itself.
 
-{
-  "authority": "mock-...",
-  "status": "success",
-  "amount": "300000.00",
-  "signature": "<hex hmac>",
-  "reference": "provider-transaction-id"
-}
-```
+##### Zarinpal flow
 
-The signature is computed over
-`f"{authority}:{amount}:{status}"` with the amount quantized to two decimals,
-using `RESERVATION_PAYMENT_SECRET`. The server verifies the signature and amount,
-checks that the payment is still initiated and the hold has not expired, then
-marks the payment `paid` and the reservation `confirmed` in one transaction.
+1. `POST /api/reservations` creates the pending reservation and calls
+   Zarinpal `request.json` with the IRR amount, merchant id, and the configured
+   backend callback URL.
+2. The response stores the authority and returns `paymentUrl` (Zarinpal
+   StartPay). A provider failure rolls back the reservation and returns `502`
+   `payment_gateway_unavailable`.
+3. After payment, Zarinpal redirects the browser to
+   `GET /api/payments/callback?Authority=...&Status=OK|NOK`.
+4. For `Status=OK`, the backend calls Zarinpal `verify.json` server-to-server,
+   checks the authority/amount, and only then confirms the payment and
+   reservation in one transaction. The browser query string is never trusted.
+5. The backend redirects to `RESERVATION_PAYMENT_REDIRECT_URL` with
+   `paymentId`, `reservationId`, and `status`. The frontend then calls
+   `GET /api/payments/{id}` or `POST /api/payments/{id}/verify` for canonical
+   server state. The verify endpoint also performs a provider inquiry to recover
+   a missed callback.
+
+For `Status=NOK`, the pending reservation is cancelled and its slots are
+released. The mock POST callback remains available for tests and requires a
+valid HMAC-SHA256 signature over `f"{authority}:{amount}:{status}"` using
+`RESERVATION_PAYMENT_SECRET`.
 
 - A redirect or frontend success message is never trusted.
 - Invalid signatures, unknown authorities, amount mismatches, expired holds, and
@@ -665,15 +692,15 @@ marks the payment `paid` and the reservation `confirmed` in one transaction.
   existing session for a pending reservation. It does not create a second
   payment. It returns a `paymentUrl` only while the payment is still
   `initiated`; after confirmation it reports the paid state with an empty URL.
-- `POST /api/payments/{id}/verify` reports server-side state and expires a stale
-  hold, but confirmation still happens only through the signed callback.
 - Unpaid reservations remain `pending_payment` and are never treated as
   confirmed bookings.
 
-**Production note:** the mock gateway's signing helper and secret are for local
-development and tests only. Integrate a real provider adapter that verifies the
-provider's transaction server-side, and replace the mock authority/reference
-scheme. Do not expose the signing secret to the frontend.
+**Production note:** set `PAYMENT_GATEWAY=zarinpal`, a real 36-character
+`ZARINPAL_MERCHANT_ID`, and a public `ZARINPAL_CALLBACK_URL` pointing at
+`https://api.persu.fpna.ir/api/payments/callback`. Keep the merchant id and any
+provider credentials server-side. Test with a small live transaction before
+enabling real bookings; the repository tests use a fake transport and never
+charge a real card.
 
 #### Scheduled cleanup
 
@@ -812,7 +839,7 @@ Authorization: Bearer <access token>
   access token for an active user.
 - Public endpoints explicitly allow anonymous access: health, registration,
   login, token refresh/logout, OTP challenges, facility search/detail, availability,
-  and the signed payment callback.
+  and the verified provider payment callback.
 - Reservation endpoints require a Bearer token. Owners can access and cancel
   their own reservations; staff can list and manage all reservations. Payment
   initiate/detail/verify follow the same owner-or-staff rule.

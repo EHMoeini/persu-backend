@@ -13,7 +13,14 @@ from django.utils import timezone
 from apps.resources.models import Facility
 
 from .availability import build_availability
-from .gateways import CALLBACK_FAILED, CALLBACK_STATUSES, CALLBACK_SUCCESS, gateway
+from .gateways import (
+    CALLBACK_FAILED,
+    CALLBACK_STATUSES,
+    CALLBACK_SUCCESS,
+    PaymentGatewayError,
+    PaymentVerificationFailed,
+    gateway,
+)
 from .hours import is_valid_slot
 from .models import (
     Payment,
@@ -82,6 +89,16 @@ class PaymentExpired(ReservationError):
 class PaymentNotPayable(ReservationError):
     code = "payment_not_payable"
     default_message = "This payment can no longer be completed."
+
+
+class PaymentGatewayUnavailable(ReservationError):
+    code = "payment_gateway_unavailable"
+    default_message = "The payment gateway is temporarily unavailable."
+
+
+class PaymentVerificationUnavailable(ReservationError):
+    code = "payment_verification_unavailable"
+    default_message = "The payment gateway could not verify this payment."
 
 
 def _payment_expiry(now: datetime) -> datetime:
@@ -222,7 +239,11 @@ def create_reservation(
                 ]
             )
 
-            initiated = gateway.initiate(total_price)
+            try:
+                initiated = gateway.initiate(total_price)
+            except PaymentGatewayError as exc:
+                raise PaymentGatewayUnavailable() from exc
+
             payment = Payment.objects.create(
                 reservation=reservation,
                 gateway=initiated.gateway,
@@ -304,14 +325,17 @@ def handle_payment_callback(
     authority: str,
     status: str,
     amount,
-    signature: str,
+    signature: str = "",
     reference: str = "",
     now: datetime | None = None,
+    require_signature: bool = True,
 ) -> Payment:
     """Verify and apply a gateway callback idempotently.
 
-    Confirmation is only possible here, after the HMAC signature, amount, hold
-    expiry, and current reservation state have all been checked.
+    For the mock adapter, the HMAC signature, amount, hold expiry, and current
+    reservation state are all checked. Real provider callbacks are verified
+    server-to-server before this function is called with
+    ``require_signature=False``.
     """
 
     now = now or timezone.now()
@@ -339,13 +363,15 @@ def handle_payment_callback(
         except (Payment.DoesNotExist, Reservation.DoesNotExist) as exc:
             raise PaymentNotFound() from exc
 
-        if not gateway.verify_signature(
-            authority,
-            callback_amount,
-            status,
-            signature,
-        ):
-            raise InvalidPaymentCallback()
+        if require_signature:
+            verify_signature = getattr(gateway, "verify_signature", None)
+            if verify_signature is None or not verify_signature(
+                authority,
+                callback_amount,
+                status,
+                signature,
+            ):
+                raise InvalidPaymentCallback()
 
         if callback_amount != payment.amount:
             raise PaymentAmountMismatch()
@@ -400,9 +426,13 @@ def handle_payment_callback(
             )
             Payment.objects.filter(pk=payment.pk).update(
                 status=PaymentStatus.EXPIRED,
+                reference=reference[:128],
                 gateway_payload={
                     **dict(payment.gateway_payload or {}),
                     "callback_status": "expired",
+                    # A successful provider charge after the hold expired is
+                    # captured here for reconciliation/refund by staff.
+                    "late_success_reference": reference[:128],
                 },
                 updated_at=now,
             )
@@ -432,6 +462,93 @@ def handle_payment_callback(
     return payment
 
 
+def _record_late_success(payment_id, reference: str) -> None:
+    """Keep a provider reference for manual refund after a late charge."""
+
+    if not reference:
+        return
+    payment = Payment.objects.only("gateway_payload").get(pk=payment_id)
+    Payment.objects.filter(pk=payment_id).update(
+        reference=reference[:128],
+        gateway_payload={
+            **dict(payment.gateway_payload or {}),
+            "late_success_reference": reference[:128],
+        },
+        updated_at=timezone.now(),
+    )
+
+
+def handle_provider_callback(
+    *,
+    authority: str,
+    provider_status: str,
+    now: datetime | None = None,
+) -> Payment:
+    """Verify a real-provider browser callback and apply its result.
+
+    The provider's redirect query string is never trusted by itself. Successful
+    returns are verified server-to-server first; failed returns cancel the
+    pending reservation without confirming it.
+    """
+
+    now = now or timezone.now()
+    provider_status = (provider_status or "").strip().upper()
+    if provider_status not in {"OK", "NOK"}:
+        raise InvalidPaymentCallback("Unknown payment provider status.")
+
+    try:
+        payment_ref = Payment.objects.only(
+            "id",
+            "authority",
+            "amount",
+            "status",
+        ).get(authority=authority)
+    except Payment.DoesNotExist as exc:
+        raise PaymentNotFound() from exc
+
+    if payment_ref.status == PaymentStatus.PAID:
+        return payment_ref
+
+    if provider_status == "NOK":
+        return handle_payment_callback(
+            authority=authority,
+            status=CALLBACK_FAILED,
+            amount=payment_ref.amount,
+            now=now,
+            require_signature=False,
+        )
+
+    if not hasattr(gateway, "verify_payment"):
+        raise PaymentVerificationUnavailable()
+
+    try:
+        verified = gateway.verify_payment(authority, payment_ref.amount)
+    except PaymentVerificationFailed as exc:
+        raise InvalidPaymentCallback(
+            "The payment provider did not verify this payment."
+        ) from exc
+    except PaymentGatewayError as exc:
+        raise PaymentVerificationUnavailable() from exc
+
+    if verified.status != CALLBACK_SUCCESS:
+        raise InvalidPaymentCallback(
+            "The payment provider did not confirm this payment."
+        )
+
+    try:
+        return handle_payment_callback(
+            authority=authority,
+            status=CALLBACK_SUCCESS,
+            amount=payment_ref.amount,
+            reference=verified.reference,
+            now=now,
+            require_signature=False,
+        )
+    except (PaymentNotPayable, PaymentExpired):
+        _record_late_success(payment_ref.pk, verified.reference)
+        raise
+
+
 def prepare_availability(
     *,
     facility: Facility,
@@ -449,6 +566,49 @@ def prepare_availability(
         sessions,
         now=now,
     )
+
+
+def verify_payment_with_provider(
+    payment: Payment,
+    *,
+    now: datetime | None = None,
+) -> Payment:
+    """Inquire with a real provider when a browser callback was missed.
+
+    A negative or inconclusive provider response is not treated as a failure;
+    it simply leaves the existing payment state unchanged until the provider
+    calls back or the hold expires.
+    """
+
+    now = now or timezone.now()
+    if payment.status != PaymentStatus.INITIATED:
+        return payment
+    if not hasattr(gateway, "verify_payment"):
+        return payment
+
+    try:
+        verified = gateway.verify_payment(payment.authority, payment.amount)
+    except PaymentVerificationFailed:
+        return payment
+    except PaymentGatewayError as exc:
+        raise PaymentVerificationUnavailable() from exc
+
+    if verified.status != CALLBACK_SUCCESS:
+        return payment
+
+    try:
+        return handle_payment_callback(
+            authority=payment.authority,
+            status=CALLBACK_SUCCESS,
+            amount=payment.amount,
+            reference=verified.reference,
+            now=now,
+            require_signature=False,
+        )
+    except (PaymentExpired, PaymentNotPayable):
+        _record_late_success(payment.pk, verified.reference)
+        payment.refresh_from_db()
+        return payment
 
 
 def get_payment_session(

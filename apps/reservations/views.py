@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta
 from datetime import timezone as dt_timezone
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django.conf import settings
+from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -46,8 +48,10 @@ from .services import (
     InvalidPaymentCallback,
     PaymentAmountMismatch,
     PaymentExpired,
+    PaymentGatewayUnavailable,
     PaymentNotFound,
     PaymentNotPayable,
+    PaymentVerificationUnavailable,
     ReservationError,
     ReservationNotCancellable,
     ReservationNotFound,
@@ -58,7 +62,9 @@ from .services import (
     expire_stale_reservations,
     get_payment_session,
     handle_payment_callback,
+    handle_provider_callback,
     prepare_availability,
+    verify_payment_with_provider,
 )
 
 
@@ -73,6 +79,11 @@ def _raise_api_error(exc: ReservationError) -> None:
         status_code = status.HTTP_409_CONFLICT
     elif isinstance(exc, (PaymentExpired, PaymentNotPayable)):
         status_code = status.HTTP_409_CONFLICT
+    elif isinstance(
+        exc,
+        (PaymentGatewayUnavailable, PaymentVerificationUnavailable),
+    ):
+        status_code = status.HTTP_502_BAD_GATEWAY
     raise ApiError(str(exc), code=exc.code, status_code=status_code)
 
 
@@ -86,6 +97,19 @@ def _payment_url(payment: Payment) -> str:
     if payment.status != PaymentStatus.INITIATED:
         return ""
     return payment.gateway_payload.get("payment_url", "")
+
+
+def _payment_result_redirect(payment: Payment) -> str:
+    base = settings.RESERVATION_PAYMENT_REDIRECT_URL
+    separator = "&" if "?" in base else "?"
+    query = urlencode(
+        {
+            "paymentId": str(payment.pk),
+            "reservationId": str(payment.reservation_id),
+            "status": payment.status,
+        }
+    )
+    return f"{base}{separator}{query}"
 
 
 class FacilityAvailabilityView(APIView):
@@ -321,6 +345,10 @@ class ReservationListCreateView(APIView):
                 "Facility unavailable or slot already taken "
                 "(`facility_unavailable` / `slot_unavailable`)."
             ),
+            502: error_response(
+                "The payment gateway is unavailable "
+                "(`payment_gateway_unavailable`)."
+            ),
         },
     )
     def post(self, request) -> Response:
@@ -433,7 +461,7 @@ class ReservationCancelView(APIView):
 
 
 class PaymentCallbackView(APIView):
-    """Public signed payment callback."""
+    """Public payment callback for the mock and real gateway adapters."""
 
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -442,15 +470,94 @@ class PaymentCallbackView(APIView):
 
     @extend_schema(
         tags=["Payments"],
-        operation_id="payments_callback",
-        summary="Payment gateway callback",
+        operation_id="payments_callback_get",
+        summary="Payment provider browser callback",
         description=(
-            "Receives a signed mock-gateway callback. The backend verifies the "
-            "HMAC signature and amount, checks the hold expiry, and only then "
-            "confirms the reservation. Repeated successful callbacks are "
+            "Receives the provider's browser redirect (`Authority` and "
+            "`Status=OK|NOK`), verifies successful payments server-to-server, "
+            "applies the result idempotently, and redirects to the frontend "
+            "payment result URL with the server-side payment id and status. "
+            "Query-string status alone is never trusted."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="Authority",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Provider authority for the payment.",
+            ),
+            OpenApiParameter(
+                name="Status",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Provider browser result: `OK` or `NOK`.",
+            ),
+        ],
+        request=None,
+        responses={
+            302: OpenApiResponse(
+                description="Redirect to the frontend payment result page.",
+            ),
+            400: error_response(
+                "Invalid callback parameters or unverified payment "
+                "(`invalid_payment_callback`)."
+            ),
+            404: error_response("Payment not found."),
+            502: error_response(
+                "The provider could not verify the payment "
+                "(`payment_gateway_unavailable` / "
+                "`payment_verification_unavailable`)."
+            ),
+        },
+    )
+    def get(self, request) -> Response:
+        authority = (
+            request.query_params.get("Authority")
+            or request.query_params.get("authority")
+            or ""
+        ).strip()
+        provider_status = (
+            request.query_params.get("Status")
+            or request.query_params.get("status")
+            or ""
+        ).strip().upper()
+
+        if not authority or provider_status not in {"OK", "NOK"}:
+            raise ApiError(
+                "Payment callback parameters are invalid.",
+                code="validation_error",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            payment = handle_provider_callback(
+                authority=authority,
+                provider_status=provider_status,
+            )
+        except (PaymentExpired, PaymentNotPayable) as exc:
+            # A late browser return should still land on a usable result page.
+            payment = Payment.objects.filter(authority=authority).first()
+            if payment is None:
+                _raise_api_error(exc)
+        except ReservationError as exc:
+            _raise_api_error(exc)
+
+        payment.refresh_from_db()
+        return HttpResponseRedirect(_payment_result_redirect(payment))
+
+    @extend_schema(
+        tags=["Payments"],
+        operation_id="payments_callback",
+        summary="Payment gateway callback (mock JSON)",
+        description=(
+            "Receives a signed mock-gateway JSON callback. The backend verifies "
+            "the HMAC signature and amount, checks the hold expiry, and only "
+            "then confirms the reservation. Repeated successful callbacks are "
             "idempotent. This route is public because the gateway calls it, "
-            "but a valid signature is required. A real provider adapter must "
-            "replace the mock signature scheme."
+            "but a valid signature is required. Real providers use the GET "
+            "browser callback and server-to-server verification instead."
         ),
         request=PaymentCallbackSerializer,
         responses={
@@ -466,6 +573,10 @@ class PaymentCallbackView(APIView):
             409: error_response(
                 "Payment expired or reservation no longer payable "
                 "(`payment_expired` / `payment_not_payable`)."
+            ),
+            502: error_response(
+                "The payment provider is unavailable "
+                "(`payment_gateway_unavailable`)."
             ),
         },
     )
@@ -568,8 +679,8 @@ class PaymentDetailView(APIView):
         summary="Get payment status",
         description=(
             "Returns payment status for the reservation owner or staff. This "
-            "endpoint is read-only; confirmation happens only through the "
-            "signed callback."
+            "endpoint is read-only; confirmation happens through a verified "
+            "provider callback or server-side provider inquiry."
         ),
         responses={
             200: OpenApiResponse(
@@ -598,9 +709,10 @@ class PaymentVerifyView(APIView):
         summary="Verify payment status",
         description=(
             "Expires the hold if its deadline passed and returns the current "
-            "server-side payment and reservation state. This endpoint never "
-            "confirms a payment on its own; only a signed gateway callback can "
-            "do that."
+            "server-side payment and reservation state. When a real provider "
+            "is configured, this endpoint also performs a server-to-server "
+            "inquiry to recover a missed success callback; a status query "
+            "from the browser alone never confirms a payment."
         ),
         request=None,
         responses={
@@ -611,6 +723,10 @@ class PaymentVerifyView(APIView):
             401: error_response("Authentication required (`unauthorized`)."),
             403: error_response("Not the owner or staff (`forbidden`)."),
             404: error_response("Payment not found."),
+            502: error_response(
+                "The payment provider inquiry failed "
+                "(`payment_verification_unavailable`)."
+            ),
         },
     )
     def post(self, request, payment_id) -> Response:
@@ -621,6 +737,10 @@ class PaymentVerifyView(APIView):
         self.check_object_permissions(request, payment)
         expire_stale_reservations(facility=payment.reservation.facility_id)
         payment.refresh_from_db()
+        try:
+            payment = verify_payment_with_provider(payment)
+        except ReservationError as exc:
+            _raise_api_error(exc)
         reservation = get_object_or_404(
             Reservation.objects.select_related("facility", "payment"),
             pk=payment.reservation_id,

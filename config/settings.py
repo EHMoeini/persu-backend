@@ -378,10 +378,32 @@ RESERVATION_PAYMENT_REDIRECT_URL = os.getenv(
     "RESERVATION_PAYMENT_REDIRECT_URL",
     "http://localhost:3000/payment",
 ).strip()
-# The mock gateway signs callbacks with this secret. Replace the adapter (and
-# this setting) when a real payment provider is integrated.
+# The mock gateway signs callbacks with this secret. It is ignored when a real
+# provider is selected, but remains required for the default local adapter.
 RESERVATION_PAYMENT_SECRET = os.getenv(
     "RESERVATION_PAYMENT_SECRET", SECRET_KEY
+).strip()
+
+# Payment provider selection. The API always returns a server-generated
+# paymentUrl; clients must never construct provider URLs themselves.
+PAYMENT_GATEWAY = os.getenv("PAYMENT_GATEWAY", "mock").strip().lower()
+PAYMENT_HTTP_TIMEOUT_SECONDS = env_int("PAYMENT_HTTP_TIMEOUT_SECONDS", 15)
+ZARINPAL_MERCHANT_ID = os.getenv("ZARINPAL_MERCHANT_ID", "").strip()
+ZARINPAL_CALLBACK_URL = os.getenv("ZARINPAL_CALLBACK_URL", "").strip()
+ZARINPAL_REQUEST_URL = os.getenv(
+    "ZARINPAL_REQUEST_URL",
+    "https://payment.zarinpal.com/pg/v4/payment/request.json",
+).strip()
+ZARINPAL_VERIFY_URL = os.getenv(
+    "ZARINPAL_VERIFY_URL",
+    "https://payment.zarinpal.com/pg/v4/payment/verify.json",
+).strip()
+ZARINPAL_START_PAY_URL = os.getenv(
+    "ZARINPAL_START_PAY_URL",
+    "https://payment.zarinpal.com/pg/StartPay",
+).strip()
+ZARINPAL_DESCRIPTION = os.getenv(
+    "ZARINPAL_DESCRIPTION", "Persu facility reservation"
 ).strip()
 
 if RESERVATION_PAYMENT_TTL_MINUTES <= 0:
@@ -396,6 +418,27 @@ if len(RESERVATION_PAYMENT_SECRET) < 32:
     raise ImproperlyConfigured(
         "RESERVATION_PAYMENT_SECRET must be at least 32 characters."
     )
+if PAYMENT_GATEWAY not in {"mock", "zarinpal"}:
+    raise ImproperlyConfigured(
+        "PAYMENT_GATEWAY must be either 'mock' or 'zarinpal'."
+    )
+if PAYMENT_HTTP_TIMEOUT_SECONDS <= 0:
+    raise ImproperlyConfigured(
+        "PAYMENT_HTTP_TIMEOUT_SECONDS must be positive."
+    )
+if PAYMENT_GATEWAY == "zarinpal":
+    if not ZARINPAL_MERCHANT_ID:
+        raise ImproperlyConfigured(
+            "ZARINPAL_MERCHANT_ID is required when PAYMENT_GATEWAY=zarinpal."
+        )
+    if len(ZARINPAL_MERCHANT_ID) != 36:
+        raise ImproperlyConfigured(
+            "ZARINPAL_MERCHANT_ID must be the 36-character merchant id."
+        )
+    if not ZARINPAL_CALLBACK_URL:
+        raise ImproperlyConfigured(
+            "ZARINPAL_CALLBACK_URL is required when PAYMENT_GATEWAY=zarinpal."
+        )
 
 # Access JWT settings.
 AUTH_JWT = {
