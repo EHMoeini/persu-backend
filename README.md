@@ -304,7 +304,15 @@ for any shared deployment.
 | `AUTH_JWT_AUDIENCE` | `http://localhost:3000` | JWT audience claim. |
 | `AUTH_ACCESS_TOKEN_TTL_SECONDS` | `900` | Access-token lifetime in seconds. |
 | `AUTH_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | Refresh-token lifetime in seconds (30 days). |
-| `AUTH_OTP_MOCK_CODE` | `123456` | Mock OTP code accepted by `/auth/otp/verify`. Tokens are real; only code validation is mocked. |
+| `AUTH_OTP_MOCK_CODE` | `123456` | Fixed code used only when `SMS_PROVIDER=mock`; never use mock mode in production. |
+| `AUTH_OTP_TTL_SECONDS` | `120` | OTP challenge lifetime. |
+| `AUTH_OTP_MAX_ATTEMPTS` | `5` | Wrong attempts allowed before a challenge is consumed. |
+| `SMS_PROVIDER` | `mock` | `mock` or `kavenegar`. Production must use `kavenegar` or another real adapter. |
+| `KAVENEGAR_API_KEY` | Empty | Required when `SMS_PROVIDER=kavenegar`; never commit it. |
+| `KAVENEGAR_SENDER` | Empty | Required Kavenegar sender line. |
+| `KAVENEGAR_OTP_TEMPLATE` | Empty | Optional Kavenegar verify template; when empty the message fallback is used. |
+| `KAVENEGAR_OTP_MESSAGE` | `کد ورود شما به Persu: {code}` | Message fallback; must contain `{code}` when no template is configured. |
+| `SMS_REQUEST_TIMEOUT_SECONDS` | `10` | Provider request timeout. |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated browser origins allowed for `/api/*` and `/auth/*`. |
 | `DB_ENGINE` | `sqlite` | Use `postgresql` for PostgreSQL. |
 | `SQLITE_PATH` | `db.sqlite3` | SQLite database path when using SQLite. |
@@ -370,8 +378,8 @@ the JSON API.
 | POST | `/auth/refresh` | Rotates a refresh token; returns a new access token and refresh token. | None; requires `refreshToken` in the body; throttled at 20/min per token. |
 | POST | `/auth/logout` | Revokes the refresh-token family; returns `204` with an empty body. | None; requires `refreshToken` in the body; idempotent; throttled at 30/min per token. |
 | GET | `/auth/session` | Returns the authenticated user. | Bearer access token; active user required. |
-| POST | `/auth/otp/send` | OTP send stub; returns `{"success": true}` without sending an SMS. | None; throttled at 5/min per normalized phone. |
-| POST | `/auth/otp/verify` | Validates the mock OTP code and returns a real access token, refresh token, and user. Creates the user if the phone is unknown. | None; requires `code` in the body; throttled at 10/min per normalized phone. |
+| POST | `/auth/otp/send` | Creates a hashed, expiring, single-use challenge and dispatches it through the configured SMS provider; returns `{"success": true}`. | None; throttled at 5/min per normalized phone. |
+| POST | `/auth/otp/verify` | Validates the latest unconsumed challenge and returns a real access token, refresh token, and user. Creates the user if the phone is unknown. | None; requires `code` in the body; throttled at 10/min per normalized phone. |
 | GET | `/api/me` | Returns the authenticated user's profile. | Bearer access token; active user required; CORS enabled. |
 | PATCH | `/api/me` | Updates `nickName` and/or `avatar`; returns the updated user. | Bearer access token; active user required; CORS enabled. |
 | GET | `/api/facilities` | Searches facility listings; results are paginated. | None; CORS enabled. |
@@ -398,7 +406,7 @@ Phone-based endpoints are `POST /auth/check`, `/auth/login`, `/auth/register`,
 | `phone` | Yes | String, max 32. Normalized to E.164 before lookup or storage. For example, `IR` + `09123456789` becomes `+989123456789`. |
 | `password` | Login and register | String, max 128; whitespace-only values are rejected. |
 | `fullName` | Register only, optional | String, max 64. Stored as the profile nickname and returned as `nickName`. |
-| `code` | OTP verify only, required | String, max 16. Must match `AUTH_OTP_MOCK_CODE` (default `123456`). |
+| `code` | OTP verify only, required | String, max 16. Must match the latest unconsumed challenge; in mock mode send first and use `AUTH_OTP_MOCK_CODE` (default `123456`). |
 
 Token endpoints (`/auth/refresh` and `/auth/logout`) require:
 
@@ -437,9 +445,11 @@ Login and registration return:
 omitted.
 
 `/auth/logout` returns `204` with no body. `/auth/otp/send` returns
-`{"success": true}`. `/auth/otp/verify` returns the same token-and-user shape as
-login and registration; only code validation is mocked. Unknown paths return
-`404`.
+`{"success": true}` after storing and dispatching a hashed, expiring,
+single-use challenge. `/auth/otp/verify` returns the same token-and-user shape
+as login and registration. In `SMS_PROVIDER=mock` mode, call send first and use
+`AUTH_OTP_MOCK_CODE`; production uses Kavenegar (or another real adapter) and
+never exposes the code in an API response. Unknown paths return `404`.
 
 ### Facility search
 
@@ -757,7 +767,7 @@ Example response:
 
 | Status | Meaning |
 | --- | --- |
-| 200 | Successful read, login, refresh, check, update, OTP stub, availability, cancellation, or payment-verify response. |
+| 200 | Successful read, login, refresh, check, update, OTP send/verify, availability, cancellation, or payment-verify response. |
 | 201 | Successful registration or reservation creation. |
 | 204 | Successful logout. |
 | 400 | Invalid request data (`validation_error`), malformed JSON (`invalid_json`), invalid booking (`invalid_booking`), or invalid payment callback (`invalid_payment_callback` / `payment_amount_mismatch`). |
@@ -801,7 +811,7 @@ Authorization: Bearer <access token>
 - `/auth/session`, `GET /api/me`, and `PATCH /api/me` require a valid Bearer
   access token for an active user.
 - Public endpoints explicitly allow anonymous access: health, registration,
-  login, token refresh/logout, OTP stubs, facility search/detail, availability,
+  login, token refresh/logout, OTP challenges, facility search/detail, availability,
   and the signed payment callback.
 - Reservation endpoints require a Bearer token. Owners can access and cancel
   their own reservations; staff can list and manage all reservations. Payment

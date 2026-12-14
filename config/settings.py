@@ -325,9 +325,9 @@ SPECTACULAR_SETTINGS = {
         {
             "name": "Authentication",
             "description": (
-                "Phone/password authentication, mocked OTP verification, token "
-                "rotation, and logout. Public routes; CORS is enabled for "
-                "`/auth/*` and `/api/*`."
+                "Phone/password authentication, single-use OTP verification, "
+                "token rotation, and logout. Public routes; CORS is enabled "
+                "for `/auth/*` and `/api/*`."
             ),
         },
         {
@@ -414,12 +414,45 @@ if AUTH_JWT["ACCESS_TOKEN_TTL_SECONDS"] <= 0:
 if AUTH_REFRESH_TOKEN_TTL_SECONDS <= 0:
     raise ImproperlyConfigured("AUTH_REFRESH_TOKEN_TTL_SECONDS must be positive.")
 
-# OTP verification is deliberately mocked until an SMS provider is integrated.
-# The code is validated against this value; the issued access/refresh tokens are
-# real tokens produced by the normal token service.
+# OTP challenges are stored hashed with a short TTL and a bounded number of
+# verification attempts. The mock provider keeps local development usable; set
+# SMS_PROVIDER=kavenegar and provide the Kavenegar credentials in production.
 AUTH_OTP_MOCK_CODE = os.getenv("AUTH_OTP_MOCK_CODE", "123456").strip()
+AUTH_OTP_TTL_SECONDS = env_int("AUTH_OTP_TTL_SECONDS", 120)
+AUTH_OTP_MAX_ATTEMPTS = env_int("AUTH_OTP_MAX_ATTEMPTS", 5)
+SMS_PROVIDER = os.getenv("SMS_PROVIDER", "mock").strip().lower()
+SMS_REQUEST_TIMEOUT_SECONDS = env_int("SMS_REQUEST_TIMEOUT_SECONDS", 10)
+KAVENEGAR_API_KEY = os.getenv("KAVENEGAR_API_KEY", "").strip()
+KAVENEGAR_SENDER = os.getenv("KAVENEGAR_SENDER", "").strip()
+KAVENEGAR_OTP_TEMPLATE = os.getenv("KAVENEGAR_OTP_TEMPLATE", "").strip()
+KAVENEGAR_OTP_MESSAGE = os.getenv(
+    "KAVENEGAR_OTP_MESSAGE",
+    "کد ورود شما به Persu: {code}",
+).strip()
+
 if not AUTH_OTP_MOCK_CODE:
     raise ImproperlyConfigured("AUTH_OTP_MOCK_CODE must not be empty.")
+if AUTH_OTP_TTL_SECONDS <= 0:
+    raise ImproperlyConfigured("AUTH_OTP_TTL_SECONDS must be positive.")
+if AUTH_OTP_MAX_ATTEMPTS <= 0:
+    raise ImproperlyConfigured("AUTH_OTP_MAX_ATTEMPTS must be positive.")
+if SMS_REQUEST_TIMEOUT_SECONDS <= 0:
+    raise ImproperlyConfigured("SMS_REQUEST_TIMEOUT_SECONDS must be positive.")
+if SMS_PROVIDER not in {"mock", "kavenegar"}:
+    raise ImproperlyConfigured(
+        "SMS_PROVIDER must be either 'mock' or 'kavenegar'."
+    )
+if SMS_PROVIDER == "kavenegar":
+    if not KAVENEGAR_API_KEY or not KAVENEGAR_SENDER:
+        raise ImproperlyConfigured(
+            "KAVENEGAR_API_KEY and KAVENEGAR_SENDER are required when "
+            "SMS_PROVIDER=kavenegar."
+        )
+    if not KAVENEGAR_OTP_TEMPLATE and "{code}" not in KAVENEGAR_OTP_MESSAGE:
+        raise ImproperlyConfigured(
+            "KAVENEGAR_OTP_MESSAGE must contain {code} when no OTP template "
+            "is configured."
+        )
 
 # ---------------------------------------------------------------------------
 # CORS

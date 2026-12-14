@@ -120,8 +120,8 @@ class OtpVerifySerializer(PhoneSerializer):
         allow_blank=False,
         max_length=16,
         help_text=(
-            "Verification code. The code is validated against the configured "
-            "mock code (`AUTH_OTP_MOCK_CODE`, default `123456`); the returned "
-            "tokens are real."
+            "Single-use verification code from the latest OTP challenge. In "
+            "mock mode it is `AUTH_OTP_MOCK_CODE` (default `123456`); the "
+            "returned tokens are real."
         ),
     )

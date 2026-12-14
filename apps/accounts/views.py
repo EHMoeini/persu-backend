@@ -36,8 +36,10 @@ from .services import (
     login_user,
     phone_exists,
     register_user,
+    request_otp,
     verify_otp,
 )
+from .sms import SmsDeliveryError
 from .throttles import AuthScopedRateThrottle
 from .tokens import (
     InvalidRefreshToken,
@@ -426,12 +428,14 @@ class OtpSendView(PublicAuthView):
 
     @extend_schema(
         tags=["Authentication"],
-        summary="Send an OTP (stub)",
+        summary="Send an OTP",
         description=(
-            "Validates the phone fields and returns success without sending an "
-            "SMS. Verification uses the configured mock code "
-            "(`AUTH_OTP_MOCK_CODE`, default `123456`). Public endpoint, "
-            "throttled at 5 requests per minute per normalized phone number."
+            "Validates the phone fields, invalidates any previous unconsumed "
+            "code for the number, stores a hashed expiring challenge, and "
+            "dispatches it through the configured SMS provider. In `mock` mode "
+            "the code is `AUTH_OTP_MOCK_CODE` (default `123456`) and no SMS is "
+            "sent. Public endpoint, throttled at 5 requests per minute per "
+            "normalized phone number."
         ),
         auth=[],
         request=PhoneSerializer,
@@ -440,8 +444,9 @@ class OtpSendView(PublicAuthView):
                 "Iran national number",
                 value={"countryCode": "IR", "phone": "09123456789"},
                 description=(
-                    "`09123456789` is normalized to `+989123456789`. No SMS is "
-                    "sent by this stub."
+                    "`09123456789` is normalized to `+989123456789`; the code "
+                    "is delivered by SMS or, in mock mode, is the configured "
+                    "mock code."
                 ),
                 request_only=True,
             ),
@@ -449,7 +454,7 @@ class OtpSendView(PublicAuthView):
         responses={
             200: OpenApiResponse(
                 response=SuccessResponseSerializer,
-                description="OTP send stub completed.",
+                description="OTP challenge dispatched.",
             ),
             400: error_response(
                 "Invalid or missing phone fields (`validation_error`)."
@@ -458,12 +463,23 @@ class OtpSendView(PublicAuthView):
                 "Unsupported request media type (`unsupported_media_type`)."
             ),
             429: error_response("Rate limit exceeded (`rate_limited`)."),
+            503: error_response(
+                "SMS delivery is temporarily unavailable (`sms_unavailable`)."
+            ),
             500: error_response("Unhandled server error (`internal_error`)."),
         },
     )
     def post(self, request) -> Response:
         serializer = PhoneSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        try:
+            request_otp(serializer.validated_data["phone_e164"])
+        except SmsDeliveryError as exc:
+            raise ApiError(
+                "SMS verification is temporarily unavailable.",
+                code="sms_unavailable",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
         return Response({"success": True})
 
 
@@ -474,13 +490,15 @@ class OtpVerifyView(PublicAuthView):
         tags=["Authentication"],
         summary="Verify an OTP and issue tokens",
         description=(
-            "Validates the required `code` against the configured mock code "
-            "(`AUTH_OTP_MOCK_CODE`, default `123456`) and returns a real access "
-            "token, rotating refresh token, and public user payload. The user "
-            "is created if the phone number is not registered. Only code "
-            "validation is mocked; the issued tokens use the normal token "
-            "service. Public endpoint, throttled at 10 requests per minute per "
-            "normalized phone number."
+            "Validates the required `code` against the latest unconsumed, "
+            "unexpired OTP challenge for the phone, consumes it, and returns a "
+            "real access token, rotating refresh token, and public user "
+            "payload. The user is created if the phone number is not "
+            "registered. Codes are single-use and have a bounded number of "
+            "attempts. In `mock` mode, call `/auth/otp/send` first and use the "
+            "configured `AUTH_OTP_MOCK_CODE` (default `123456`). Public "
+            "endpoint, throttled at 10 requests per minute per normalized "
+            "phone number."
         ),
         auth=[],
         request=OtpVerifySerializer,
@@ -528,8 +546,8 @@ class OtpVerifyView(PublicAuthView):
                 "(`validation_error`)."
             ),
             401: error_response(
-                "The verification code is not the configured mock code "
-                "(`invalid_otp`)."
+                "The verification code is missing, expired, already used, or "
+                "incorrect (`invalid_otp`)."
             ),
             415: error_response(
                 "Unsupported request media type (`unsupported_media_type`)."

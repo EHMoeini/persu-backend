@@ -1,8 +1,13 @@
+from unittest.mock import patch
+
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from apps.accounts.models import RefreshToken, User
+from apps.accounts.models import OtpChallenge, RefreshToken, User
+from apps.accounts.services import InvalidOtpCode, verify_otp
+from apps.accounts.sms import SmsDeliveryError
 from apps.accounts.tokens import decode_access_token, issue_access_token, issue_token_pair
 
 
@@ -538,6 +543,13 @@ class OtpApiTests(AuthApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"success": True})
 
+    def send(self, *, country="US", phone="2024561111"):
+        return self.client.post(
+            "/auth/otp/send",
+            {"countryCode": country, "phone": phone},
+            format="json",
+        )
+
     def verify(self, *, country="US", phone="2024561111", code="123456"):
         return self.client.post(
             "/auth/otp/verify",
@@ -545,7 +557,58 @@ class OtpApiTests(AuthApiTestCase):
             format="json",
         )
 
+    def test_otp_send_creates_a_hashed_single_use_challenge(self):
+        response = self.send()
+        self.assertEqual(response.status_code, 200)
+
+        challenge = OtpChallenge.objects.get(phone_e164=self.phone)
+        self.assertNotEqual(challenge.code_hash, "123456")
+        self.assertIsNone(challenge.consumed_at)
+        self.assertGreater(challenge.expires_at, timezone.now())
+
+        verified = self.verify()
+        self.assertEqual(verified.status_code, 200)
+        challenge.refresh_from_db()
+        self.assertIsNotNone(challenge.consumed_at)
+
+        replay = self.verify()
+        self.assert_error(replay, 401, "invalid_otp")
+
+    def test_otp_verify_rejects_an_expired_challenge(self):
+        self.send()
+        OtpChallenge.objects.filter(phone_e164=self.phone).update(
+            expires_at=timezone.now()
+        )
+
+        response = self.verify()
+        self.assert_error(response, 401, "invalid_otp")
+
+    def test_otp_challenge_is_consumed_after_the_attempt_limit(self):
+        self.send()
+
+        for _ in range(settings.AUTH_OTP_MAX_ATTEMPTS):
+            with self.assertRaises(InvalidOtpCode):
+                verify_otp(self.phone, "000000")
+
+        with self.assertRaises(InvalidOtpCode):
+            verify_otp(self.phone, settings.AUTH_OTP_MOCK_CODE)
+
+        challenge = OtpChallenge.objects.get(phone_e164=self.phone)
+        self.assertIsNotNone(challenge.consumed_at)
+
+    def test_otp_send_returns_503_when_delivery_fails(self):
+        with patch("apps.accounts.services.get_sms_provider") as factory:
+            factory.return_value.send_otp.side_effect = SmsDeliveryError(
+                "provider unavailable"
+            )
+            response = self.send()
+
+        self.assert_error(response, 503, "sms_unavailable")
+        challenge = OtpChallenge.objects.get(phone_e164=self.phone)
+        self.assertIsNotNone(challenge.consumed_at)
+
     def test_otp_verify_returns_real_tokens_and_user(self):
+        self.send()
         response = self.verify()
 
         self.assertEqual(response.status_code, 200)
@@ -569,6 +632,7 @@ class OtpApiTests(AuthApiTestCase):
         self.assertEqual(session.json()["user"]["id"], str(self.user.id))
 
     def test_otp_verify_creates_user_for_unknown_phone(self):
+        self.send(country="IR", phone="09123456789")
         response = self.verify(country="IR", phone="09123456789")
 
         self.assertEqual(response.status_code, 200)
@@ -584,6 +648,7 @@ class OtpApiTests(AuthApiTestCase):
         )
 
     def test_otp_verify_rejects_wrong_code(self):
+        self.send()
         response = self.verify(code="000000")
 
         self.assert_error(response, 401, "invalid_otp")
@@ -600,6 +665,7 @@ class OtpApiTests(AuthApiTestCase):
         self.assert_error(response, 400, "validation_error")
 
     def test_otp_verify_is_rate_limited(self):
+        self.send()
         for _ in range(10):
             response = self.verify(code="000000")
             self.assertEqual(response.status_code, 401)

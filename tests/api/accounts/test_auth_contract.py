@@ -24,6 +24,14 @@ def _national_number(user: User) -> str:
     return user.phone_e164.removeprefix("+1")
 
 
+def _send_otp(api_client, *, country_code: str, phone: str):
+    return api_client.post(
+        "/auth/otp/send",
+        {"countryCode": country_code, "phone": phone},
+        format="json",
+    )
+
+
 def _login(api_client, user: User):
     return api_client.post(
         "/auth/login",
@@ -123,6 +131,13 @@ def test_register_accepts_full_name(api_client):
 
 
 def test_otp_verify_returns_real_token_pair_and_user(api_client, user):
+    sent = _send_otp(
+        api_client,
+        country_code="US",
+        phone=_national_number(user),
+    )
+    assert sent.status_code == 200
+
     response = api_client.post(
         "/auth/otp/verify",
         {
@@ -148,6 +163,13 @@ def test_otp_verify_returns_real_token_pair_and_user(api_client, user):
 
 
 def test_otp_verify_creates_the_user_when_phone_is_unknown(api_client):
+    sent = _send_otp(
+        api_client,
+        country_code="IR",
+        phone="09123456789",
+    )
+    assert sent.status_code == 200
+
     response = api_client.post(
         "/auth/otp/verify",
         {
@@ -165,6 +187,13 @@ def test_otp_verify_creates_the_user_when_phone_is_unknown(api_client):
 
 
 def test_otp_verify_rejects_a_wrong_code(api_client, user):
+    sent = _send_otp(
+        api_client,
+        country_code="US",
+        phone=_national_number(user),
+    )
+    assert sent.status_code == 200
+
     response = api_client.post(
         "/auth/otp/verify",
         {

@@ -102,3 +102,28 @@ class RefreshToken(models.Model):
     @property
     def is_revoked(self) -> bool:
         return self.revoked_at is not None
+
+
+class OtpChallenge(models.Model):
+    """One hashed, expiring, single-use phone verification challenge."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    phone_e164 = models.CharField(max_length=16, db_index=True)
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "otp_challenges"
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(
+                fields=["phone_e164", "consumed_at", "expires_at"],
+                name="otp_phone_active_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"OtpChallenge({self.id}, {self.phone_e164})"
