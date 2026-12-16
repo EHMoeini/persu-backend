@@ -52,8 +52,11 @@ is valid; `/api/me/` is a 404. See “Trailing slashes and URL matching” below
 | POST | `/api/reservations` | `apps.reservations.views.ReservationListCreateView` | Yes — Bearer | `IsAuthenticatedUser` | `facility` UUID, `date` Jalali, `startTime`, `sessions`, `players`; price fields ignored | `201` `{reservation, payment, paymentUrl}`; `400`; `401`; `409` | None | Creates pending reservation, hourly slots, and payment; locks facility row and expires stale holds |
 | GET | `/api/reservations/{reservation_id}` | `apps.reservations.views.ReservationDetailView` | Yes — Bearer | `IsReservationOwnerOrStaff` | Path UUID | `200` reservation; `401`; `403`; `404` | None | Expires stale holds before returning |
 | POST | `/api/reservations/{reservation_id}/cancel` | `apps.reservations.views.ReservationCancelView` | Yes — Bearer | `IsReservationOwnerOrStaff` | Empty body | `200` cancelled reservation; `401`; `403`; `404`; `409` | None | Cancels before start, deactivates slots, cancels initiated payment; no refund processing |
-| POST | `/api/payments/callback` | `apps.reservations.views.PaymentCallbackView` | No | `AllowAny`; HMAC signature required; `ScopedRateThrottle` `payment_callback` 120/min | `authority`, `status`, `amount`, `signature`, optional `reference` | `200` `{payment, reservation}`; `400`; `404`; `409` | None | Verifies signature/amount/expiry; confirms only on success; duplicate success idempotent |
-| POST | `/api/payments/initiate` | `apps.reservations.views.PaymentInitiateView` | Yes — Bearer | `IsReservationOwnerOrStaff` | `reservationId` UUID | `200` `{reservation, payment, paymentUrl}`; `400`; `401`; `403`; `404`; `409` | None | Returns existing payment session only |
+| GET | `/api/payments/callback` | `apps.reservations.views.PaymentCallbackView` | No | `AllowAny`; `ScopedRateThrottle` `payment_callback` 120/min | `Authority`, `Status=OK\|NOK` query | `302` to frontend result URL; `400`; `404`; `502` | None | Zarinpal server-to-server verification in real mode; mock-mode browser return; duplicate success idempotent |
+| POST | `/api/payments/callback` | `apps.reservations.views.PaymentCallbackView` | No | `AllowAny`; HMAC signature required; `ScopedRateThrottle` `payment_callback` 120/min | `authority`, `status`, `amount`, `signature`, optional `reference` | `200` `{payment, reservation}`; `400`; `404`; `409` | None | Signed mock callback; verifies signature/amount/expiry; duplicate success idempotent |
+| GET | `/api/payments/mock-checkout` | `apps.reservations.views.MockCheckoutView` | No | `AllowAny`; mock mode only | `authority` query | `200` HTML; `302`; `400`; `404` | None | Renders backend-hosted mock Pay/Cancel page |
+| POST | `/api/payments/mock-checkout` | `apps.reservations.views.MockCheckoutView` | No | `AllowAny`; mock mode only | `authority`, `result=success\|failed\|cancel` form fields | `302` to frontend result URL; `400`; `404` | None | Completes/fails mock payment server-side without frontend signing |
+| POST | `/api/payments/initiate` | `apps.reservations.views.PaymentInitiateView` | Yes - Bearer | `IsReservationOwnerOrStaff` | `reservationId` UUID | `200` `{reservation, payment, paymentUrl}`; `400`; `401`; `403`; `404`; `409` | None | Returns existing payment session only |
 | GET | `/api/payments/{payment_id}` | `apps.reservations.views.PaymentDetailView` | Yes — Bearer | `IsPaymentOwnerOrStaff` | Path UUID | `200` payment; `401`; `403`; `404` | None | Read-only |
 | POST | `/api/payments/{payment_id}/verify` | `apps.reservations.views.PaymentVerifyView` | Yes — Bearer | `IsPaymentOwnerOrStaff` | Empty body | `200` `{payment, reservation}`; `401`; `403`; `404` | None | Expires stale hold and reports state; callback is the only confirmation path |
 
@@ -278,14 +281,22 @@ business limits. The server calculates duration and price as
   (end time passed), or `cancelled` (owner/staff before start or failed payment)
   or `expired` (hold deadline). Payment status is separate: `initiated`, `paid`,
   `failed`, `cancelled`, `expired`.
-- Reservation creation returns the payment session and frontend `paymentUrl`.
+- Reservation creation returns the payment session and a `paymentUrl`. In mock
+  mode it points to the backend-hosted checkout (`PAYMENT_PUBLIC_BASE_URL` +
+  `/api/payments/mock-checkout?authority=...`), not the frontend result page.
+  In Zarinpal mode it points to the provider StartPay URL.
   `POST /api/payments/initiate` is an idempotent resume endpoint, not a second
   payment.
-- `POST /api/payments/callback` is public but requires an HMAC-SHA256 signature
-  over `authority:amount:status` using `RESERVATION_PAYMENT_SECRET`. The server
-  verifies signature, amount, expiry, and state before confirming. Duplicate
-  successful callbacks are idempotent. A redirect or frontend success flag is
-  never trusted.
+- Mock checkout Pay/Cancel posts back to the backend, applies success/failure
+  server-side, and redirects to `RESERVATION_PAYMENT_REDIRECT_URL` with
+  `paymentId`, `reservationId`, and `status`. It never exposes
+  `RESERVATION_PAYMENT_SECRET`.
+- `GET /api/payments/callback` handles Zarinpal browser returns with
+  server-to-server verification; mock mode accepts `Authority`/`Status=OK|NOK`
+  without frontend signing. `POST /api/payments/callback` remains the signed
+  mock JSON callback (HMAC-SHA256 over `authority:amount:status` using
+  `RESERVATION_PAYMENT_SECRET`). Duplicate successful callbacks are idempotent.
+  A redirect or frontend success flag is never trusted in Zarinpal mode.
 - Failed callbacks cancel the reservation and release slots. Cancelling a paid
   reservation does not issue a refund; the mock gateway has no refund adapter.
 - Access: availability is public; reservation list/create/detail/cancel require

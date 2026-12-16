@@ -30,6 +30,7 @@ services:
       # Always use the production frontend for payment redirects, regardless of
       # what an older local .env.production file contains.
       RESERVATION_PAYMENT_REDIRECT_URL: https://persu.fpna.ir/payment
+      PAYMENT_PUBLIC_BASE_URL: ${PAYMENT_PUBLIC_BASE_URL:-https://api.persu.fpna.ir}
       DB_ENGINE: sqlite
       SQLITE_PATH: /app/data/db.sqlite3
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/1}

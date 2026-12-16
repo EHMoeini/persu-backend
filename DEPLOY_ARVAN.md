@@ -78,6 +78,7 @@ SQLITE_PATH=/app/data/db.sqlite3
 
 RESERVATION_TIMEZONE=Asia/Tehran
 RESERVATION_PAYMENT_REDIRECT_URL=https://persu.fpna.ir/payment
+PAYMENT_PUBLIC_BASE_URL=https://api.persu.fpna.ir
 
 REDIS_URL=redis://<redis-host>:6379/1
 ```

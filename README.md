@@ -335,6 +335,7 @@ for any shared deployment.
 | `RESERVATION_PAYMENT_REDIRECT_URL` | `http://localhost:3000/payment` | Frontend payment-result page; provider callbacks redirect here with the server-side `paymentId`, `reservationId`, and `status`. |
 | `RESERVATION_PAYMENT_SECRET` | Falls back to `DJANGO_SECRET_KEY` | HMAC secret for the local/test mock callback only. Ignored by the Zarinpal adapter. |
 | `PAYMENT_GATEWAY` | `mock` | `mock` for offline development/tests or `zarinpal` for the real gateway. Production should set `zarinpal`. |
+| `PAYMENT_PUBLIC_BASE_URL` | `http://localhost:8000` | Public backend origin used to build backend-hosted mock checkout URLs. Set to `https://api.persu.fpna.ir` in production. |
 | `PAYMENT_HTTP_TIMEOUT_SECONDS` | `15` | Timeout for provider initiation and server-to-server verification requests. |
 | `ZARINPAL_MERCHANT_ID` | Empty | Required 36-character Zarinpal merchant id when `PAYMENT_GATEWAY=zarinpal`. Never expose it to the frontend. |
 | `ZARINPAL_CALLBACK_URL` | Empty | Required public backend callback, e.g. `https://api.persu.fpna.ir/api/payments/callback`. Do not point this at the frontend. |
@@ -397,8 +398,10 @@ the JSON API.
 | POST | `/api/reservations` | Creates a pending reservation and initiates payment. | Bearer access token; active user required. |
 | GET | `/api/reservations/{reservation_id}` | Returns reservation details. | Bearer; owner or staff. |
 | POST | `/api/reservations/{reservation_id}/cancel` | Cancels a pending/confirmed reservation before it starts. | Bearer; owner or staff. |
-| GET | `/api/payments/callback` | Zarinpal browser return (`Authority`, `Status=OK\|NOK`); verifies successful payments server-to-server and redirects to the frontend result page. | None; provider query params. |
+| GET | `/api/payments/callback` | Browser return (`Authority`, `Status=OK\|NOK`); verifies successful Zarinpal payments server-to-server and handles mock-mode returns, then redirects to the frontend result page. | None; provider query params. |
 | POST | `/api/payments/callback` | Signed mock-gateway JSON callback for local development and tests. | None; valid HMAC signature required. |
+| GET | `/api/payments/mock-checkout` | Backend-hosted mock checkout page with Pay/Cancel controls. Available only when `PAYMENT_GATEWAY=mock`. | None; `authority` query parameter. |
+| POST | `/api/payments/mock-checkout` | Applies the mock checkout `success`/`failed` choice and redirects to the frontend result page. | None; mock mode only. |
 | POST | `/api/payments/initiate` | Idempotently resumes the existing payment session for a reservation. | Bearer; owner or staff. |
 | GET | `/api/payments/{payment_id}` | Returns payment status. | Bearer; owner or staff. |
 | POST | `/api/payments/{payment_id}/verify` | Reports server-side state, expires a stale hold, and (with Zarinpal) performs a server-to-server inquiry to recover a missed callback. | Bearer; owner or staff. |
@@ -626,7 +629,7 @@ reservation, the initiated payment, and a frontend payment URL:
     "createdAt": "...",
     "paidAt": null
   },
-  "paymentUrl": "http://localhost:3000/payment?authority=mock-..."
+  "paymentUrl": "http://localhost:8000/api/payments/mock-checkout?authority=mock-..."
 }
 ```
 
@@ -648,8 +651,9 @@ future-time, and overlap checks are repeated on the server during creation.
 `apps/reservations/gateways.py` has two adapters behind one server-side
 boundary:
 
-- `PAYMENT_GATEWAY=mock` (default): offline HMAC-signed adapter for local
-  development and tests.
+- `PAYMENT_GATEWAY=mock` (default): offline adapter for local development and
+  tests. Its `paymentUrl` points to a backend-hosted checkout page, not the
+  frontend result page.
 - `PAYMENT_GATEWAY=zarinpal`: Zarinpal REST v4 adapter. It sends the amount in
   IRR (API/database values stay in Toman), returns the provider StartPay URL,
   and verifies successful browser returns with the Zarinpal verify endpoint.
@@ -657,6 +661,28 @@ boundary:
 Reservation creation initiates one payment and stores a unique provider
 authority. The frontend must open the server-provided `paymentUrl`; it must
 never construct a provider URL itself.
+
+##### Mock flow
+
+1. With `PAYMENT_GATEWAY=mock`, `POST /api/reservations` and
+   `POST /api/payments/initiate` return a backend-hosted URL built from
+   `PAYMENT_PUBLIC_BASE_URL`:
+   `GET /api/payments/mock-checkout?authority=mock-...`.
+2. Opening that URL renders a simple backend checkout page with **Pay now** and
+   **Cancel payment** buttons. It never exposes `RESERVATION_PAYMENT_SECRET`
+   and does not require frontend signing.
+3. **Pay now** posts to `POST /api/payments/mock-checkout` with
+   `result=success`, confirms the payment and reservation server-side, and
+   redirects to `RESERVATION_PAYMENT_REDIRECT_URL` with `paymentId`,
+   `reservationId`, and `status=paid`.
+4. **Cancel payment** posts with `result=failed`, marks the payment `failed`,
+   cancels the reservation, releases slots, and redirects with `status=failed`.
+5. `GET /api/payments/callback?Authority=...&Status=OK|NOK` also works in mock
+   mode without frontend signing, and duplicate success callbacks remain
+   idempotent. The signed `POST /api/payments/callback` remains available for
+   tests and backward compatibility.
+6. `POST /api/payments/{id}/verify` never completes a mock payment by itself;
+   only the mock checkout/callback does.
 
 ##### Zarinpal flow
 
@@ -696,11 +722,13 @@ valid HMAC-SHA256 signature over `f"{authority}:{amount}:{status}"` using
   confirmed bookings.
 
 **Production note:** set `PAYMENT_GATEWAY=zarinpal`, a real 36-character
-`ZARINPAL_MERCHANT_ID`, and a public `ZARINPAL_CALLBACK_URL` pointing at
-`https://api.persu.fpna.ir/api/payments/callback`. Keep the merchant id and any
-provider credentials server-side. Test with a small live transaction before
-enabling real bookings; the repository tests use a fake transport and never
-charge a real card.
+`ZARINPAL_MERCHANT_ID`, a public `ZARINPAL_CALLBACK_URL` pointing at
+`https://api.persu.fpna.ir/api/payments/callback`, and
+`PAYMENT_PUBLIC_BASE_URL=https://api.persu.fpna.ir`. Keep the merchant id and
+any provider credentials server-side. `RESERVATION_PAYMENT_REDIRECT_URL` must
+point at the real frontend result page (`https://persu.fpna.ir/payment`), not
+localhost. Test with a small live transaction before enabling real bookings;
+the repository tests use a fake transport and never charge a real card.
 
 #### Scheduled cleanup
 
