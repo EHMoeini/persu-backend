@@ -8,11 +8,17 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from django.conf import settings
-from django.http import HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
-from rest_framework import status
+from django.utils.html import escape
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+    inline_serializer,
+)
+from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -110,6 +116,28 @@ def _payment_result_redirect(payment: Payment) -> str:
         }
     )
     return f"{base}{separator}{query}"
+
+
+def _provider_callback_redirect(
+    *,
+    authority: str,
+    provider_status: str,
+) -> HttpResponseRedirect:
+    try:
+        payment = handle_provider_callback(
+            authority=authority,
+            provider_status=provider_status,
+        )
+    except (PaymentExpired, PaymentNotPayable) as exc:
+        # A late browser return should still land on a usable result page.
+        payment = Payment.objects.filter(authority=authority).first()
+        if payment is None:
+            _raise_api_error(exc)
+    except ReservationError as exc:
+        _raise_api_error(exc)
+
+    payment.refresh_from_db()
+    return HttpResponseRedirect(_payment_result_redirect(payment))
 
 
 class FacilityAvailabilityView(APIView):
@@ -460,6 +488,168 @@ class ReservationCancelView(APIView):
         return Response(ReservationSerializer(reservation).data)
 
 
+class MockCheckoutView(APIView):
+    """Backend-hosted checkout page for the local/test mock gateway."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "payment_callback"
+
+    def _ensure_mock_gateway(self) -> None:
+        if settings.PAYMENT_GATEWAY != "mock":
+            raise ApiError(
+                "Mock payment checkout is not available.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+    def _get_payment(self, authority: str) -> Payment:
+        if not authority:
+            raise ApiError(
+                "Payment authority is required.",
+                code="validation_error",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            return Payment.objects.select_related("reservation").get(
+                authority=authority
+            )
+        except Payment.DoesNotExist as exc:
+            raise ApiError(
+                "Payment not found.",
+                code="not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            ) from exc
+
+    @extend_schema(
+        tags=["Payments"],
+        operation_id="payments_mock_checkout_retrieve",
+        summary="Mock payment checkout page",
+        description=(
+            "Available only when `PAYMENT_GATEWAY=mock`. Renders a backend-hosted "
+            "page with explicit Pay and Cancel buttons, so the browser can "
+            "complete a mock payment without frontend signing or knowledge of "
+            "`RESERVATION_PAYMENT_SECRET`."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="authority",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Mock payment authority returned by reservation creation.",
+            ),
+        ],
+        responses={
+            200: OpenApiResponse(description="HTML mock checkout page."),
+            302: OpenApiResponse(
+                description="Already paid/failed payment redirects to the frontend result page."
+            ),
+            400: error_response("Missing payment authority."),
+            404: error_response("Mock checkout disabled or payment not found."),
+        },
+    )
+    def get(self, request) -> HttpResponse:
+        self._ensure_mock_gateway()
+        authority = (request.query_params.get("authority") or "").strip()
+        payment = self._get_payment(authority)
+
+        if payment.status != PaymentStatus.INITIATED:
+            return HttpResponseRedirect(_payment_result_redirect(payment))
+
+        action = escape(request.path)
+        authority_html = escape(payment.authority)
+        amount = escape(payment.amount)
+        reservation_id = escape(str(payment.reservation_id))
+        html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Persu mock payment</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; background: #f4f1ea; color: #17211b; margin: 0; }}
+    main {{ max-width: 32rem; margin: 3rem auto; padding: 2rem; background: #fff; border: 1px solid #d9d3c7; border-radius: 12px; }}
+    h1 {{ margin-top: 0; }}
+    .meta {{ background: #f7f5ef; padding: 1rem; border-radius: 8px; overflow-wrap: anywhere; }}
+    .actions {{ display: flex; gap: 0.75rem; margin-top: 1.5rem; flex-wrap: wrap; }}
+    button {{ border: 0; border-radius: 8px; padding: 0.8rem 1.2rem; font: inherit; cursor: pointer; }}
+    .pay {{ background: #176b4d; color: #fff; }}
+    .cancel {{ background: #ece7dc; color: #17211b; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Mock payment</h1>
+    <p>This is the local mock gateway. No real money will be charged.</p>
+    <div class="meta">
+      <div><strong>Reservation:</strong> {reservation_id}</div>
+      <div><strong>Authority:</strong> {authority_html}</div>
+      <div><strong>Amount:</strong> {amount} Toman</div>
+    </div>
+    <div class="actions">
+      <form method="post" action="{action}">
+        <input type="hidden" name="authority" value="{authority_html}">
+        <input type="hidden" name="result" value="success">
+        <button class="pay" type="submit">Pay now</button>
+      </form>
+      <form method="post" action="{action}">
+        <input type="hidden" name="authority" value="{authority_html}">
+        <input type="hidden" name="result" value="failed">
+        <button class="cancel" type="submit">Cancel payment</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>
+"""
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
+
+    @extend_schema(
+        tags=["Payments"],
+        operation_id="payments_mock_checkout_complete",
+        summary="Complete or cancel a mock payment",
+        description=(
+            "Available only when `PAYMENT_GATEWAY=mock`. Applies a browser "
+            "success/failure choice server-side and redirects to the frontend "
+            "result page with `paymentId`, `reservationId`, and `status`."
+        ),
+        request=inline_serializer(
+            name="MockCheckoutRequest",
+            fields={
+                "authority": serializers.CharField(),
+                "result": serializers.ChoiceField(
+                    choices=["success", "failed", "cancel"]
+                ),
+            },
+        ),
+        responses={
+            302: OpenApiResponse(
+                description="Redirect to the frontend payment result page."
+            ),
+            400: error_response("Invalid mock checkout parameters."),
+            404: error_response("Mock checkout disabled or payment not found."),
+        },
+    )
+    def post(self, request) -> HttpResponseRedirect:
+        self._ensure_mock_gateway()
+        authority = str(request.data.get("authority") or "").strip()
+        result = str(request.data.get("result") or "").strip().lower()
+        if not authority or result not in {"success", "failed", "cancel"}:
+            raise ApiError(
+                "Mock payment parameters are invalid.",
+                code="validation_error",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        provider_status = "OK" if result == "success" else "NOK"
+        return _provider_callback_redirect(
+            authority=authority,
+            provider_status=provider_status,
+        )
+
+
 class PaymentCallbackView(APIView):
     """Public payment callback for the mock and real gateway adapters."""
 
@@ -531,21 +721,10 @@ class PaymentCallbackView(APIView):
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        try:
-            payment = handle_provider_callback(
-                authority=authority,
-                provider_status=provider_status,
-            )
-        except (PaymentExpired, PaymentNotPayable) as exc:
-            # A late browser return should still land on a usable result page.
-            payment = Payment.objects.filter(authority=authority).first()
-            if payment is None:
-                _raise_api_error(exc)
-        except ReservationError as exc:
-            _raise_api_error(exc)
-
-        payment.refresh_from_db()
-        return HttpResponseRedirect(_payment_result_redirect(payment))
+        return _provider_callback_redirect(
+            authority=authority,
+            provider_status=provider_status,
+        )
 
     @extend_schema(
         tags=["Payments"],

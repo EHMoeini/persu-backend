@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     FacilityAvailabilityView,
+    MockCheckoutView,
     PaymentCallbackView,
     PaymentDetailView,
     PaymentInitiateView,
@@ -38,6 +39,11 @@ urlpatterns = [
         "payments/callback",
         PaymentCallbackView.as_view(),
         name="payment-callback",
+    ),
+    path(
+        "payments/mock-checkout",
+        MockCheckoutView.as_view(),
+        name="payment-mock-checkout",
     ),
     path(
         "payments/initiate",

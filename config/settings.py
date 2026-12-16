@@ -387,6 +387,10 @@ RESERVATION_PAYMENT_SECRET = os.getenv(
 # Payment provider selection. The API always returns a server-generated
 # paymentUrl; clients must never construct provider URLs themselves.
 PAYMENT_GATEWAY = os.getenv("PAYMENT_GATEWAY", "mock").strip().lower()
+PAYMENT_PUBLIC_BASE_URL = os.getenv(
+    "PAYMENT_PUBLIC_BASE_URL",
+    "http://localhost:8000",
+).strip().rstrip("/")
 PAYMENT_HTTP_TIMEOUT_SECONDS = env_int("PAYMENT_HTTP_TIMEOUT_SECONDS", 15)
 ZARINPAL_MERCHANT_ID = os.getenv("ZARINPAL_MERCHANT_ID", "").strip()
 ZARINPAL_CALLBACK_URL = os.getenv("ZARINPAL_CALLBACK_URL", "").strip()
@@ -421,6 +425,15 @@ if len(RESERVATION_PAYMENT_SECRET) < 32:
 if PAYMENT_GATEWAY not in {"mock", "zarinpal"}:
     raise ImproperlyConfigured(
         "PAYMENT_GATEWAY must be either 'mock' or 'zarinpal'."
+    )
+_public_payment_url = urlparse(PAYMENT_PUBLIC_BASE_URL)
+if (
+    _public_payment_url.scheme not in {"http", "https"}
+    or not _public_payment_url.netloc
+):
+    raise ImproperlyConfigured(
+        "PAYMENT_PUBLIC_BASE_URL must be an absolute http(s) URL, "
+        "for example https://api.persu.fpna.ir."
     )
 if PAYMENT_HTTP_TIMEOUT_SECONDS <= 0:
     raise ImproperlyConfigured(

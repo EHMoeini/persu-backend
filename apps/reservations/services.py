@@ -583,6 +583,10 @@ def verify_payment_with_provider(
     now = now or timezone.now()
     if payment.status != PaymentStatus.INITIATED:
         return payment
+    if getattr(gateway, "name", "") == "mock":
+        # The mock checkout/callback completes the payment explicitly; a
+        # client polling verify must never confirm a mock payment for free.
+        return payment
     if not hasattr(gateway, "verify_payment"):
         return payment
 

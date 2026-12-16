@@ -14,7 +14,7 @@ import secrets
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -96,9 +96,9 @@ class MockPaymentGateway:
         return f"mock-{secrets.token_urlsafe(24)}"
 
     def payment_url(self, authority: str) -> str:
-        base = settings.RESERVATION_PAYMENT_REDIRECT_URL
-        separator = "&" if "?" in base else "?"
-        return f"{base}{separator}authority={quote(authority)}"
+        base = settings.PAYMENT_PUBLIC_BASE_URL.rstrip("/")
+        query = urlencode({"authority": authority})
+        return f"{base}/api/payments/mock-checkout?{query}"
 
     def initiate(self, amount: Decimal) -> InitiatedPayment:
         authority = self.new_authority()
@@ -106,6 +106,26 @@ class MockPaymentGateway:
             gateway=self.name,
             authority=authority,
             payment_url=self.payment_url(authority),
+        )
+
+    def verify_payment(
+        self,
+        authority: str,
+        amount: Decimal,
+    ) -> VerifiedPayment:
+        """Confirm a mock payment without exposing a signing secret.
+
+        The browser-facing mock checkout (and the mock callback) drives this
+        only in ``PAYMENT_GATEWAY=mock`` mode; the real server-to-server
+        verification remains in ``ZarinpalPaymentGateway``.
+        """
+
+        if not authority.startswith("mock-"):
+            raise PaymentVerificationFailed()
+        return VerifiedPayment(
+            gateway=self.name,
+            status=CALLBACK_SUCCESS,
+            reference=f"mock-ref-{secrets.token_hex(8)}",
         )
 
     def signature(
