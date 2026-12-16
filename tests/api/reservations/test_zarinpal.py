@@ -6,6 +6,7 @@ from decimal import Decimal
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from django.test import override_settings
 
 from apps.reservations import services
 from apps.reservations.gateways import (
@@ -132,6 +133,24 @@ class TestZarinpalGateway:
 
         with pytest.raises(PaymentVerificationFailed):
             gateway.verify_payment("A" * 36, Decimal("150000.00"))
+
+
+@override_settings(PAYMENT_GATEWAY="zarinpal")
+def test_mock_checkout_is_disabled_for_zarinpal(api_client):
+    page = api_client.get(
+        "/api/payments/mock-checkout",
+        {"authority": "mock-anything"},
+    )
+    assert page.status_code == 404
+    assert page.json()["error"]["code"] == "not_found"
+
+    complete = api_client.post(
+        "/api/payments/mock-checkout",
+        {"authority": "mock-anything", "result": "success"},
+        format="json",
+    )
+    assert complete.status_code == 404
+    assert complete.json()["error"]["code"] == "not_found"
 
 
 def test_provider_initiation_failure_rolls_back_booking(auth_client, monkeypatch):

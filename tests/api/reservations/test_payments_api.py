@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
+from django.conf import settings
 from django.utils import timezone
 
 from apps.reservations.models import (
@@ -29,6 +31,266 @@ def create_booking(auth_client, facility, **overrides):
     )
     assert response.status_code == 201, response.json()
     return response.json()
+
+
+def assert_payment_result_redirect(response, *, created, payment_status):
+    assert response.status_code == 302
+    redirect = urlparse(response["Location"])
+    expected = urlparse(settings.RESERVATION_PAYMENT_REDIRECT_URL)
+    assert (redirect.scheme, redirect.netloc, redirect.path) == (
+        expected.scheme,
+        expected.netloc,
+        expected.path,
+    )
+    query = parse_qs(redirect.query)
+    assert query["paymentId"] == [created["payment"]["id"]]
+    assert query["reservationId"] == [created["reservation"]["id"]]
+    assert query["status"] == [payment_status]
+
+
+def test_mock_checkout_page_is_backend_hosted_and_renders_browser_controls(
+    auth_client,
+    client,
+):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+    payment_url = created["paymentUrl"]
+    parsed = urlparse(payment_url)
+
+    assert f"{parsed.scheme}://{parsed.netloc}" == settings.PAYMENT_PUBLIC_BASE_URL
+    assert parsed.path == "/api/payments/mock-checkout"
+    assert not payment_url.startswith(settings.RESERVATION_PAYMENT_REDIRECT_URL)
+    assert parse_qs(parsed.query) == {
+        "authority": [created["payment"]["authority"]]
+    }
+
+    page = client.get(f"{parsed.path}?{parsed.query}")
+
+    assert page.status_code == 200
+    assert page["Content-Type"].startswith("text/html")
+    body = page.content.decode("utf-8")
+    assert "Mock payment" in body
+    assert "Pay now" in body
+    assert "Cancel payment" in body
+    assert created["payment"]["authority"] in body
+    assert settings.RESERVATION_PAYMENT_SECRET not in body
+
+
+def test_mock_checkout_success_confirms_and_redirects_to_frontend(
+    auth_client,
+    client,
+):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    response = client.post(
+        "/api/payments/mock-checkout",
+        data=urlencode(
+            {
+                "authority": created["payment"]["authority"],
+                "result": "success",
+            }
+        ),
+        content_type="application/x-www-form-urlencoded",
+    )
+
+    assert_payment_result_redirect(
+        response,
+        created=created,
+        payment_status=PaymentStatus.PAID,
+    )
+    stored_payment = Payment.objects.get(pk=created["payment"]["id"])
+    stored_reservation = Reservation.objects.get(pk=created["reservation"]["id"])
+    assert stored_payment.status == PaymentStatus.PAID
+    assert stored_payment.reference.startswith("mock-ref-")
+    assert stored_reservation.status == ReservationStatus.CONFIRMED
+    assert ReservationSlot.objects.filter(
+        reservation=stored_reservation,
+        is_active=True,
+    ).count() == 1
+
+
+def test_mock_checkout_failure_cancels_reservation_and_redirects(
+    auth_client,
+    client,
+):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    response = client.post(
+        "/api/payments/mock-checkout",
+        {
+            "authority": created["payment"]["authority"],
+            "result": "failed",
+        },
+    )
+
+    assert_payment_result_redirect(
+        response,
+        created=created,
+        payment_status=PaymentStatus.FAILED,
+    )
+    assert (
+        Payment.objects.get(pk=created["payment"]["id"]).status
+        == PaymentStatus.FAILED
+    )
+    stored_reservation = Reservation.objects.get(pk=created["reservation"]["id"])
+    assert stored_reservation.status == ReservationStatus.CANCELLED
+    assert not ReservationSlot.objects.filter(is_active=True).exists()
+
+
+def test_mock_callback_get_success_works_without_frontend_signature(
+    auth_client,
+    client,
+):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    response = client.get(
+        "/api/payments/callback",
+        {"Authority": created["payment"]["authority"], "Status": "OK"},
+    )
+
+    assert_payment_result_redirect(
+        response,
+        created=created,
+        payment_status=PaymentStatus.PAID,
+    )
+    assert (
+        Payment.objects.get(pk=created["payment"]["id"]).status
+        == PaymentStatus.PAID
+    )
+    assert (
+        Reservation.objects.get(pk=created["reservation"]["id"]).status
+        == ReservationStatus.CONFIRMED
+    )
+
+
+def test_mock_callback_nok_cancels_and_redirects(auth_client, client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    response = client.get(
+        "/api/payments/callback",
+        {"Authority": created["payment"]["authority"], "Status": "NOK"},
+    )
+
+    assert_payment_result_redirect(
+        response,
+        created=created,
+        payment_status=PaymentStatus.FAILED,
+    )
+    assert (
+        Payment.objects.get(pk=created["payment"]["id"]).status
+        == PaymentStatus.FAILED
+    )
+    assert (
+        Reservation.objects.get(pk=created["reservation"]["id"]).status
+        == ReservationStatus.CANCELLED
+    )
+
+
+def test_duplicate_mock_success_callbacks_are_idempotent(auth_client, client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    first = client.post(
+        "/api/payments/mock-checkout",
+        {
+            "authority": created["payment"]["authority"],
+            "result": "success",
+        },
+    )
+    assert_payment_result_redirect(
+        first,
+        created=created,
+        payment_status=PaymentStatus.PAID,
+    )
+    stored = Payment.objects.get(pk=created["payment"]["id"])
+    paid_at = stored.paid_at
+    reference = stored.reference
+
+    duplicate = client.get(
+        "/api/payments/callback",
+        {"Authority": created["payment"]["authority"], "Status": "OK"},
+    )
+
+    assert_payment_result_redirect(
+        duplicate,
+        created=created,
+        payment_status=PaymentStatus.PAID,
+    )
+    stored.refresh_from_db()
+    assert stored.status == PaymentStatus.PAID
+    assert stored.paid_at == paid_at
+    assert stored.reference == reference
+    assert (
+        Payment.objects.filter(
+            reservation_id=created["reservation"]["id"]
+        ).count()
+        == 1
+    )
+
+
+def test_mock_checkout_rejects_invalid_and_unknown_requests(auth_client, client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    invalid_result = client.post(
+        "/api/payments/mock-checkout",
+        {
+            "authority": created["payment"]["authority"],
+            "result": "maybe",
+        },
+    )
+    assert invalid_result.status_code == 400
+    assert invalid_result.json()["error"]["code"] == "validation_error"
+
+    unknown_get = client.get(
+        "/api/payments/mock-checkout",
+        {"authority": "mock-missing"},
+    )
+    assert unknown_get.status_code == 404
+    assert unknown_get.json()["error"]["code"] == "not_found"
+
+    unknown_post = client.post(
+        "/api/payments/mock-checkout",
+        {"authority": "mock-missing", "result": "success"},
+    )
+    assert unknown_post.status_code == 404
+    assert unknown_post.json()["error"]["code"] == "not_found"
+
+    unknown_callback = client.get(
+        "/api/payments/callback",
+        {"Authority": "mock-missing", "Status": "OK"},
+    )
+    assert unknown_callback.status_code == 404
+    assert unknown_callback.json()["error"]["code"] == "not_found"
+
+    invalid_callback = client.get(
+        "/api/payments/callback",
+        {"Authority": created["payment"]["authority"], "Status": "MAYBE"},
+    )
+    assert invalid_callback.status_code == 400
+    assert invalid_callback.json()["error"]["code"] == "validation_error"
+
+
+def test_verify_endpoint_does_not_complete_a_mock_payment(auth_client):
+    facility = FacilityFactory()
+    created = create_booking(auth_client, facility)
+
+    response = auth_client.post(f"/api/payments/{created['payment']['id']}/verify")
+
+    assert response.status_code == 200
+    assert response.json()["payment"]["status"] == PaymentStatus.INITIATED
+    assert (
+        response.json()["reservation"]["status"]
+        == ReservationStatus.PENDING_PAYMENT
+    )
+    assert (
+        Payment.objects.get(pk=created["payment"]["id"]).status
+        == PaymentStatus.INITIATED
+    )
 
 
 def test_signed_success_callback_confirms_payment_and_reservation(auth_client):

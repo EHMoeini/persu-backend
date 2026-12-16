@@ -7,6 +7,7 @@ from datetime import timezone as dt_timezone
 from decimal import Decimal
 
 import pytest
+from django.conf import settings
 from django.utils import timezone
 
 from apps.reservations.hours import reservation_timezone
@@ -72,9 +73,11 @@ def test_create_returns_pending_reservation_with_server_calculated_price(
     assert payment["status"] == PaymentStatus.INITIATED
     assert payment["amount"] == 300000.0
     assert payment["authority"]
-    assert payload["paymentUrl"].endswith(
-        f"authority={payment['authority']}"
+    assert payload["paymentUrl"] == (
+        f"{settings.PAYMENT_PUBLIC_BASE_URL}/api/payments/mock-checkout"
+        f"?authority={payment['authority']}"
     )
+    assert payload["paymentUrl"] != settings.RESERVATION_PAYMENT_REDIRECT_URL
 
     stored = Reservation.objects.get(pk=reservation["id"])
     assert stored.user == user
